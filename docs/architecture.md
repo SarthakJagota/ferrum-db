@@ -1,13 +1,44 @@
 # FerrumDB architecture
 
-## Phase 2 implementation
+## Phase 3A RESP2 encoding
+
+The protocol library and TCP echo server run independently. The encoder works entirely in memory. The server still forwards the bytes it reads from each socket.
+
+| File | Responsibility |
+| --- | --- |
+| `src/protocol/mod.rs` | Re-export `Frame`, `encode`, and `MAX_ARRAY_DEPTH` while keeping the implementation modules private. |
+| `src/protocol/frame.rs` | Define owned RESP2 values without references to connections or commands. |
+| `src/protocol/encoder.rs` | Validate a complete frame and append its wire representation to the caller's buffer. |
+| `tests/resp2_encoder.rs` | Compare exact bytes and verify errors, nesting boundaries, and buffer reuse. |
+
+### Frame ownership and wire format
+
+`Frame` owns its contents. Simple strings and error messages use UTF-8 `String` values with the `+` and `-` prefixes. Integers use `i64` and the `:` prefix. Each of these encodings ends in CRLF.
+
+A bulk string owns a `Vec<u8>`. Its `$` header contains the byte length, followed by CRLF, the unmodified payload, and a final CRLF. Embedded delimiters, null bytes, and invalid UTF-8 are ordinary payload data. An array owns a `Vec<Frame>`, so its children can include other arrays without making the enum infinitely large. The `*` header gives the immediate element count, followed by CRLF and the encoded children in order.
+
+`NullBulkString` and `NullArray` carry no payload and encode as `$-1\r\n` and `*-1\r\n`. Empty bulk strings (`$0\r\n\r\n`) and empty arrays (`*0\r\n`) represent present values. See the [Redis protocol specification](https://redis.io/docs/latest/develop/reference/protocol-spec/) for the wire format.
+
+### Validation and output
+
+1. `encode` borrows the frame and takes an exclusive mutable borrow of the destination `Vec<u8>`. Validation visits the tree before any output is written. CR or LF in a simple string or error message, or excessive nesting, returns `io::ErrorKind::InvalidInput` with a diagnostic. Even a failure in the last child preserves the previous bytes and capacity.
+2. Each `Frame::Array` counts as one nesting level, including a root array or an empty array. Scalars and null variants are leaves. Siblings share the same depth. FerrumDB allows up to 64 arrays along any path to bound recursive stack use. This is a local encoder limit.
+3. After validation, the writer appends headers and data in order. `write!` formats decimal numbers directly into the vector. `extend_from_slice` copies bulk bytes without decoding. Multiple calls append consecutive frames. Use `clear()` between independent outputs to retain capacity.
+
+Validation adds a traversal but skips scanning bulk payloads. For a frame with N nodes, B encoded bytes, and depth D, encoding takes amortized O(N + B) time and O(D) auxiliary stack space. The destination needs B additional bytes and may grow. The encoder has no separate byte-size limit and requires the complete frame and output in memory.
+
+### Future decoder integration
+
+A future decoder will consume complete frames from a connection's receive buffer and retain incomplete input across reads. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order. The encoder has no socket or command dependencies.
+
+## Phase 2 TCP echo server
 
 FerrumDB currently echoes TCP bytes using blocking standard-library I/O. Run `cargo run` to start the server on `127.0.0.1:6380`. The [Windows example](../README.md#try-it-on-windows) exercises two exchanges over a single connection.
 
 | File | Responsibility |
 | --- | --- |
 | `src/main.rs` | Parse the optional `--version` flag, print the banner, start the server, and report startup or listener failures through the process exit code. |
-| `src/lib.rs` | Expose the server module to the binary and integration tests. |
+| `src/lib.rs` | Expose the server and protocol modules to the binary and integration tests. |
 | `src/server.rs` | Bind a listener, handle connections sequentially, and isolate each client's echo loop. |
 | `tests/startup.rs` | Run the executable with `--version` and check its output and exit status. |
 | `tests/tcp_server.rs` | Exercise production networking on ephemeral loopback ports, including binary transfers, disconnects, and errors. |
@@ -64,11 +95,15 @@ ferrumdb/
 │   ├── config.rs
 │   ├── server/
 │   ├── protocol/
+│   │   ├── mod.rs
+│   │   ├── frame.rs
+│   │   └── encoder.rs
 │   ├── commands/
 │   ├── storage/
 │   ├── persistence/
 │   └── replication/
 ├── tests/
+│   ├── resp2_encoder.rs
 │   ├── startup.rs
 │   └── tcp_server.rs
 ├── benches/

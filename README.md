@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 2** implements a synchronous TCP echo server using only the Rust standard library. It listens on `127.0.0.1:6380` and echoes arbitrary bytes over one persistent connection at a time. RESP2, Redis commands, storage, and `redis-cli` compatibility are future work.
+**Phase 3A** adds a standalone RESP2 frame model and encoder using only the Rust standard library. The encoder is independent of TCP. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. RESP2 decoding, command execution, storage, and `redis-cli` compatibility are future work.
 
 ## Objectives
 
@@ -15,8 +15,10 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 
 - [x] Cargo project, version banner, and startup smoke test
 - [x] Sequential TCP echo server and loopback integration tests
+- [x] RESP2 frame types and binary-safe encoding
+- [ ] RESP2 decoding and TCP integration
 - [ ] Concurrent client connections with Tokio
-- [ ] RESP2 parsing and encoding, plus Redis CLI compatibility
+- [ ] Redis CLI compatibility
 - [ ] In-memory key-value storage, Redis commands, and Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -24,6 +26,41 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
 - [ ] CI/CD and Docker deployment
+
+## Encode a RESP2 frame
+
+Use `ferrumdb::protocol` to append a frame to a reusable byte buffer. This example encodes a two-element array.
+
+```rust
+use ferrumdb::protocol::{Frame, encode};
+
+fn main() -> std::io::Result<()> {
+    let frame = Frame::Array(vec![
+        Frame::BulkString(b"GET".to_vec()),
+        Frame::BulkString(b"key".to_vec()),
+    ]);
+    let mut output = Vec::new();
+    encode(&frame, &mut output)?;
+    assert_eq!(output, b"*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n");
+    Ok(())
+}
+```
+
+The table shows wire bytes with escaped carriage returns and line feeds. The format follows the [Redis protocol specification](https://redis.io/docs/latest/develop/reference/protocol-spec/).
+
+| Frame | Example wire bytes |
+| --- | --- |
+| `SimpleString(String)` | `+OK\r\n` |
+| `Error(String)` | `-ERR unknown command\r\n` |
+| `Integer(i64)` | `:-42\r\n` |
+| `BulkString(Vec<u8>)` | `$5\r\nhello\r\n` or empty `$0\r\n\r\n` |
+| `NullBulkString` | `$-1\r\n` |
+| `Array(Vec<Frame>)` | `*1\r\n:7\r\n` or empty `*0\r\n` |
+| `NullArray` | `*-1\r\n` |
+
+Bulk lengths count bytes, including embedded CRLF, zero bytes, and invalid UTF-8. Array lengths count immediate elements. Empty values have length zero. Null values use a length of `-1` and carry no payload.
+
+The encoder rejects CR or LF in simple strings and error messages, and limits nesting to 64 arrays per path. Invalid input leaves the destination intact. See the [encoding design](docs/architecture.md#phase-3a-resp2-encoding) for error handling and depth rules.
 
 ## Build and run
 
@@ -78,8 +115,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+Run `cargo test --test resp2_encoder` to check the encoder in isolation. The networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
 
 ## Current limitations
 
-An idle client or a client that stops reading echoes can block every queued client. This sequential design keeps socket behavior observable while the project establishes binary-safe reads, writes, and disconnect handling. The [architecture notes](docs/architecture.md) describe the connection lifecycle and the planned transition to RESP2 and Tokio.
+An idle client or a client that stops reading echoes can block every queued client. Encoding requires an entire frame in memory. A future decoder will read buffered bytes into frames before the server can process RESP2 requests. The [architecture notes](docs/architecture.md) describe the planned integration and migration to Tokio.
