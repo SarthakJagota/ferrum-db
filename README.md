@@ -1,6 +1,8 @@
 # FerrumDB
 
-FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch. Phase 1 establishes a dependency-free Cargo project and a tested executable that prints `FerrumDB v0.1.0`.
+FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
+
+**Phase 2** implements a synchronous TCP echo server using only the Rust standard library. It listens on `127.0.0.1:6380` and echoes arbitrary bytes over one persistent connection at a time. RESP2, Redis commands, storage, and `redis-cli` compatibility are future work.
 
 ## Objectives
 
@@ -12,7 +14,8 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 ## Roadmap
 
 - [x] Cargo project, version banner, and startup smoke test
-- [ ] TCP server and concurrent client connections with Tokio
+- [x] Sequential TCP echo server and loopback integration tests
+- [ ] Concurrent client connections with Tokio
 - [ ] RESP2 parsing and encoding, plus Redis CLI compatibility
 - [ ] In-memory key-value storage, Redis commands, and Redis data structures
 - [ ] Per-key TTL and automatic expiration
@@ -20,7 +23,7 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 - [ ] Append-only file persistence, snapshots, and crash recovery
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
-- [ ] Automated feature tests, CI/CD, and Docker deployment
+- [ ] CI/CD and Docker deployment
 
 ## Build and run
 
@@ -31,11 +34,38 @@ cargo build
 cargo run
 ```
 
-The program prints the following line.
+After a successful bind, the server displays these lines and waits for connections.
 
 ```text
 FerrumDB v0.1.0
+Listening on 127.0.0.1:6380
 ```
+
+Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
+
+## Try it on Windows
+
+Leave `cargo run` running in the first PowerShell window. In a second window, run the following with Python 3 installed. Substitute `py -3` for `python` if you use the Windows Python launcher.
+
+```powershell
+@'
+import socket
+
+with socket.create_connection(("127.0.0.1", 6380), timeout=5) as client:
+    for payload in (b"hello", b"\x00\xffFerrumDB"):
+        client.sendall(payload)
+        received = bytearray()
+        while len(received) < len(payload):
+            chunk = client.recv(len(payload) - len(received))
+            if not chunk:
+                raise EOFError("Server closed before the echo was complete")
+            received.extend(chunk)
+        assert received == payload
+        print("Echo verified", bytes(received))
+'@ | python -
+```
+
+Expect two `Echo verified` lines. Run the snippet again to test a new connection. TCP carries an ordered stream of bytes, so a single `recv` may return only part of what was sent. The client uses the known payload length to decide when each echo is complete.
 
 ## Development checks
 
@@ -48,6 +78,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-## Current status
+The networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
 
-Phase 1 provides the executable, startup smoke test, and [architecture proposal](docs/architecture.md). The server, RESP2 support, and database engine are planned work.
+## Current limitations
+
+An idle client or a client that stops reading echoes can block every queued client. This sequential design keeps socket behavior observable while the project establishes binary-safe reads, writes, and disconnect handling. The [architecture notes](docs/architecture.md) describe the connection lifecycle and the planned transition to RESP2 and Tokio.
