@@ -1,12 +1,47 @@
 # FerrumDB architecture
 
+## Phase 3B RESP2 decoding
+
+`src/protocol/decoder.rs` implements `decode(input: &[u8]) -> Result<Option<(Frame, usize)>, ProtocolError>`. It shares the encoder's owned `Frame` type and nesting limit. `src/protocol/error.rs` implements typed errors, `Display`, and `std::error::Error`. The library has no socket dependencies. The executable continues to serve TCP echoes.
+
+### Reading one frame
+
+1. Each call creates a cursor over borrowed bytes. The prefix selects the value type. A bounded scan finds the first CR or LF. A final CR can be completed by LF. A bare LF or CR followed by another byte is malformed.
+2. The parser checks partial headers before requesting more data. For example, `:123\r` can still finish, while `:abc` already fails. Simple strings and error messages must fit Rust's UTF-8 `String` representation. A partial code point can continue only while the line is open and enough space remains.
+3. Integers accept an optional sign and decimal digits in the `i64` range. Bulk and array lengths accept unsigned digits or exactly `-1` for null. Numeric parsing borrows the header. Checked offsets account for headers, payloads, and CRLF before copying a complete bulk payload. Payload bytes bypass text and delimiter scanning.
+4. An array charges its declared child count against a shared node budget. It reserves three wire bytes for each pending sibling, the minimum encoding of an empty simple string. The parser descends one child at a time and grows the vector only after successfully decoding a child. Nested declarations cannot spend a sibling's budget.
+5. A successful call returns an owned value and the exact positive cursor position. For `b"+OK\r\n:1\r\n"`, the first call consumes five bytes. Calling `decode(&input[5..])` consumes the remaining four. A malformed trailing frame affects only the next call.
+
+On `Ok(None)`, keep the original undecoded slice and retry after appending bytes. On `Err(ProtocolError)`, handle the specific failure without waiting for more input. Diagnostics expose the failure category and applicable bound or prefix byte. The wire format follows the [Redis protocol specification](https://redis.io/docs/latest/develop/reference/protocol-spec/).
+
+### Decoder limits
+
+These are FerrumDB policy choices. The encoder shares only the array depth limit.
+
+| Constant | Inclusive maximum | Purpose |
+| --- | ---: | --- |
+| `MAX_ARRAY_DEPTH` | 64 | Bound recursion. Empty arrays count, null arrays are leaves. |
+| `MAX_BULK_SIZE` | 16 MiB | Bound each binary payload copy. |
+| `MAX_ARRAY_ELEMENTS` | 65,536 | Bound immediate children per array. |
+| `MAX_FRAME_SIZE` | 32 MiB | Bound all wire bytes through the first frame's final delimiter. |
+| `MAX_LINE_LENGTH` | 64 KiB | Bound each header scan, excluding the prefix and CRLF. |
+| `MAX_FRAME_NODES` | 100,000 | Bound aggregate values, including the root, arrays, and nulls. |
+
+### Ownership and cost
+
+The cursor borrows input for one call. Complete text and bulk values own their bytes so the caller can reuse its receive buffer. No array reserves capacity from an unverified count. Completed children of an unfinished or rejected array are dropped when the call returns.
+
+For B bytes examined or copied and N visited values, a call takes O(B + N) time and O(D) auxiliary stack space at array depth D. Owned values require O(P + N) space for P payload bytes and the tree, including partially built arrays. The wire limit bounds encoded size. Heap usage also includes vector capacity, frame metadata, and allocator overhead.
+
+The decoder retains no state across calls. Resubmitting a growing incomplete line or array one byte at a time can take quadratic total work. Future incremental decoding can retain the cursor and partial array state per connection, resume after reads, and process consecutive frames in order.
+
 ## Phase 3A RESP2 encoding
 
 The protocol library and TCP echo server run independently. The encoder works entirely in memory. The server still forwards the bytes it reads from each socket.
 
 | File | Responsibility |
 | --- | --- |
-| `src/protocol/mod.rs` | Re-export `Frame`, `encode`, and `MAX_ARRAY_DEPTH` while keeping the implementation modules private. |
+| `src/protocol/mod.rs` | Export the frame type, codec functions, errors, and limits while keeping implementation modules private. |
 | `src/protocol/frame.rs` | Define owned RESP2 values without references to connections or commands. |
 | `src/protocol/encoder.rs` | Validate a complete frame and append its wire representation to the caller's buffer. |
 | `tests/resp2_encoder.rs` | Compare exact bytes and verify errors, nesting boundaries, and buffer reuse. |
@@ -27,9 +62,9 @@ A bulk string owns a `Vec<u8>`. Its `$` header contains the byte length, followe
 
 Validation adds a traversal but skips scanning bulk payloads. For a frame with N nodes, B encoded bytes, and depth D, encoding takes amortized O(N + B) time and O(D) auxiliary stack space. The destination needs B additional bytes and may grow. The encoder has no separate byte-size limit and requires the complete frame and output in memory.
 
-### Future decoder integration
+### Future TCP integration
 
-A future decoder will consume complete frames from a connection's receive buffer and retain incomplete input across reads. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order. The encoder has no socket or command dependencies.
+A future connection handler will retain incomplete input across reads. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order.
 
 ## Phase 2 TCP echo server
 
@@ -51,7 +86,7 @@ FerrumDB currently echoes TCP bytes using blocking standard-library I/O. Run `ca
 4. An interrupted read is retried. A zero-byte read signals EOF, including when a client closes just its write side. The handler returns and Rust drops the stream, closing the server's socket. A reset or broken pipe ends only that client's turn and produces a client diagnostic.
 5. The server resumes accepting. Interrupted accepts and connections dropped while queued are skipped. Other listener errors propagate to the entry point, which exits with failure.
 
-TCP preserves byte order but carries no application message boundaries. A write can span several reads, and a read can include bytes from several writes. The echo handler can forward each chunk immediately. A future RESP2 decoder will retain incomplete frames and consume multiple complete frames from a single buffer.
+TCP preserves byte order but carries no application message boundaries. A write can span several reads, and a read can include bytes from several writes. The echo handler can forward each chunk immediately. Future protocol integration will use the consumed count to separate frames in the receive buffer.
 
 ### Sequential execution and testing
 
@@ -97,12 +132,15 @@ ferrumdb/
 │   ├── protocol/
 │   │   ├── mod.rs
 │   │   ├── frame.rs
+│   │   ├── decoder.rs
+│   │   ├── error.rs
 │   │   └── encoder.rs
 │   ├── commands/
 │   ├── storage/
 │   ├── persistence/
 │   └── replication/
 ├── tests/
+│   ├── resp2_decoder.rs
 │   ├── resp2_encoder.rs
 │   ├── startup.rs
 │   └── tcp_server.rs

@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 3A** adds a standalone RESP2 frame model and encoder using only the Rust standard library. The encoder is independent of TCP. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. RESP2 decoding, command execution, storage, and `redis-cli` compatibility are future work.
+**Phase 3B** adds a bounded RESP2 decoder alongside the frame model and encoder. The protocol library uses only the Rust standard library and runs independently of TCP. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. TCP protocol integration, commands, storage, and `redis-cli` compatibility are future work.
 
 ## Objectives
 
@@ -16,7 +16,8 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 - [x] Cargo project, version banner, and startup smoke test
 - [x] Sequential TCP echo server and loopback integration tests
 - [x] RESP2 frame types and binary-safe encoding
-- [ ] RESP2 decoding and TCP integration
+- [x] Stateless RESP2 decoding with size, depth, and node limits
+- [ ] Incremental decoding and TCP integration
 - [ ] Concurrent client connections with Tokio
 - [ ] Redis CLI compatibility
 - [ ] In-memory key-value storage, Redis commands, and Redis data structures
@@ -61,6 +62,36 @@ The table shows wire bytes with escaped carriage returns and line feeds. The for
 Bulk lengths count bytes, including embedded CRLF, zero bytes, and invalid UTF-8. Array lengths count immediate elements. Empty values have length zero. Null values use a length of `-1` and carry no payload.
 
 The encoder rejects CR or LF in simple strings and error messages, and limits nesting to 64 arrays per path. Invalid input leaves the destination intact. See the [encoding design](docs/architecture.md#phase-3a-resp2-encoding) for error handling and depth rules.
+
+## Decode a RESP2 frame
+
+`decode(input: &[u8]) -> Result<Option<(Frame, usize)>, ProtocolError>` reads one value from an immutable slice. Use the byte count to advance through a pipeline.
+
+```rust
+use ferrumdb::protocol::{Frame, ProtocolError, decode};
+
+fn main() -> Result<(), ProtocolError> {
+    let input = b"+OK\r\n:42\r\n$5\r\nhel";
+    let mut remaining = &input[..];
+    while let Some((frame, consumed)) = decode(remaining)? {
+        println!("{frame:?}");
+        remaining = &remaining[consumed..];
+    }
+    assert_eq!(remaining, b"$5\r\nhel");
+    assert_eq!(decode(b"$5\r\nhello\r\n")?, Some((Frame::BulkString(b"hello".to_vec()), 11)));
+    Ok(())
+}
+```
+
+| Result | Caller action |
+| --- | --- |
+| `Ok(Some((frame, consumed)))` | Use the owned value and advance exactly `consumed` bytes. |
+| `Ok(None)` | Keep the entire undecoded suffix, append more bytes, and retry. |
+| `Err(error)` | Handle malformed input or a limit violation. Retrying the same prefix cannot repair it. |
+
+Simple strings and errors require valid UTF-8 because they use Rust `String`. Bulk strings preserve arbitrary bytes. FerrumDB limits each decoded frame to 32 MiB, each bulk payload to 16 MiB, each line to 64 KiB of content, each array to 65,536 elements, and the entire tree to 100,000 nodes and 64 array levels. The first frame's budget excludes trailing pipeline bytes.
+
+Each call borrows input and allocates owned values as they complete. Work is linear in the bytes examined plus nodes visited, with stack space proportional to depth. Repeatedly resubmitting an incomplete frame repeats work. The [decoder design](docs/architecture.md#phase-3b-resp2-decoding) explains the limits, allocation choices, and future incremental parsing.
 
 ## Build and run
 
@@ -115,8 +146,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Run `cargo test --test resp2_encoder` to check the encoder in isolation. The networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+Run `cargo test --lib --test resp2_decoder` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
 
 ## Current limitations
 
-An idle client or a client that stops reading echoes can block every queued client. Encoding requires an entire frame in memory. A future decoder will read buffered bytes into frames before the server can process RESP2 requests. The [architecture notes](docs/architecture.md) describe the planned integration and migration to Tokio.
+An idle client or a client that stops reading echoes can block every queued client. The library processes whole frames in memory. The [architecture notes](docs/architecture.md) describe planned connection buffering and migration to Tokio.
