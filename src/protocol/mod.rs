@@ -4,11 +4,13 @@ mod decoder;
 mod encoder;
 mod error;
 mod frame;
+mod incremental;
 
 pub use decoder::decode;
 pub use encoder::{MAX_ARRAY_DEPTH, encode};
 pub use error::ProtocolError;
 pub use frame::Frame;
+pub use incremental::IncrementalDecoder;
 
 /// Maximum bytes in a decoded bulk payload.
 pub const MAX_BULK_SIZE: usize = 16 * 1024 * 1024;

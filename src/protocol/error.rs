@@ -19,6 +19,8 @@ pub enum ProtocolError {
     FrameTooLarge,
     LineTooLong,
     TooManyNodes,
+    TruncatedFrame,
+    DecoderFailed,
 }
 
 impl fmt::Display for ProtocolError {
@@ -35,6 +37,8 @@ impl fmt::Display for ProtocolError {
             Self::FrameTooLarge => write!(f, "frame exceeds {MAX_FRAME_SIZE} wire bytes"),
             Self::LineTooLong => write!(f, "line exceeds {MAX_LINE_LENGTH} content bytes"),
             Self::TooManyNodes => write!(f, "frame exceeds {MAX_FRAME_NODES} values"),
+            Self::TruncatedFrame => f.write_str("unexpected EOF within a RESP2 frame"),
+            Self::DecoderFailed => f.write_str("reset the decoder after a protocol error"),
         }
     }
 }

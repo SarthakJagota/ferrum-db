@@ -32,9 +32,7 @@ impl Parser<'_> {
         let Some((&prefix, rest)) = self.input[self.pos..].split_first() else {
             return Ok(None);
         };
-        if !matches!(prefix, b'+' | b'-' | b':' | b'$' | b'*') {
-            return Err(ProtocolError::InvalidTypePrefix(prefix));
-        }
+        validate_prefix(prefix)?;
 
         let len = rest
             .iter()
@@ -167,6 +165,13 @@ impl Parser<'_> {
     }
 }
 
+pub(super) fn validate_prefix(prefix: u8) -> Result<(), ProtocolError> {
+    match prefix {
+        b'+' | b'-' | b':' | b'$' | b'*' => Ok(()),
+        _ => Err(ProtocolError::InvalidTypePrefix(prefix)),
+    }
+}
+
 fn checked_end(start: usize, size: usize, limit: usize) -> Result<usize, ProtocolError> {
     start
         .checked_add(size)
@@ -192,17 +197,22 @@ fn length(bytes: &[u8]) -> Result<usize, ProtocolError> {
         .ok_or(ProtocolError::InvalidLength)
 }
 
+// Only called for a leading byte already identified as an incomplete UTF-8 sequence.
+pub(super) fn utf8_width(lead: u8) -> usize {
+    match lead {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        _ => 4,
+    }
+}
+
 fn text_line(line: &[u8], open: bool, available: usize) -> Result<Option<&str>, ProtocolError> {
     match str::from_utf8(line) {
         Ok(text) => Ok(Some(text)),
         Err(error) if open && error.error_len().is_none() => {
             // UTF-8 validation found a valid but truncated final code point.
             let start = error.valid_up_to();
-            let width = match line[start] {
-                0xc2..=0xdf => 2,
-                0xe0..=0xef => 3,
-                _ => 4,
-            };
+            let width = utf8_width(line[start]);
             let end = start + width; // start is bounded by MAX_LINE_LENGTH.
             if end > MAX_LINE_LENGTH {
                 return Err(ProtocolError::LineTooLong);
