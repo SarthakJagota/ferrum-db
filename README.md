@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 3C** adds an incremental RESP2 decoder for fragmented input. The protocol library uses only the Rust standard library and runs independently of TCP. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. TCP protocol integration, commands, storage, and `redis-cli` compatibility are future work.
+**Phase 3D** tests the RESP2 encoder and both decoders with reproducible, generated inputs. The protocol library uses only the Rust standard library. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. TCP protocol integration, commands, storage, and `redis-cli` compatibility are future work.
 
 ## Objectives
 
@@ -18,6 +18,7 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 - [x] RESP2 frame types and binary-safe encoding
 - [x] Stateless RESP2 decoding with size, depth, and node limits
 - [x] Incremental RESP2 decoding across fragmented reads
+- [x] Bounded property and differential testing of the protocol library
 - [ ] TCP protocol integration
 - [ ] Concurrent client connections with Tokio
 - [ ] Redis CLI compatibility
@@ -177,6 +178,31 @@ cargo test
 ```
 
 Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+
+### Generated protocol tests
+
+`cargo test --test resp2_properties` runs seven in-memory properties with 256 cases each. The default seed is `314159`. The test-only `proptest` dependency generates bounded frame trees, binary payloads, uneven fragments and pipelines. Existing unit and integration tests cover exact wire examples, malformed input, state transitions and full protocol limits. See the [testing strategy](docs/architecture.md#phase-3d-protocol-testing) for the generator bounds and checks.
+
+The first command in each example selects one property. The extended run uses 2,000 cases per property and a second seed. To replay a failure, use the same seed, case count, property name and locked versions.
+
+**Git Bash**
+
+```bash
+cargo test --test resp2_properties fragmentation_independence -- --exact
+PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test resp2_properties
+```
+
+**PowerShell**
+
+```powershell
+cargo test --test resp2_properties fragmentation_independence -- --exact
+$env:PROPTEST_RNG_SEED = '271828'
+$env:PROPTEST_CASES = '2000'
+cargo test --release --test resp2_properties
+Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
+```
+
+On failure, proptest tries smaller inputs and prints the minimized example. Keep useful seeds in `tests/resp2_properties.proptest-regressions`. Cargo reruns them with the property suite. Add a small deterministic regression test for a confirmed bug so the example survives generator changes.
 
 ## Current limitations
 

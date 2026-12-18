@@ -1,5 +1,25 @@
 # FerrumDB architecture
 
+## Phase 3D protocol testing
+
+Unit tests check internal budgets and operation counts. Integration tests exercise the public codec with exact wire examples, malformed fragments and maximum-size fixtures. The additional `resp2_properties` integration target uses `proptest` as a development dependency to check invariants across generated inputs. All generated cases use in-memory slices and owned frames.
+
+`tests/common/mod.rs` generates all seven variants. It chooses each array's width before dividing its remaining node budget among the children. Each frame has at most six array levels, eight children per array, 48 nodes and 8 KiB on the wire. Text excludes CR and LF. Bulk strings can contain arbitrary bytes, with a 4 KiB cap and smaller allowances inside large trees. The strategies deliberately sample empty and null values, Unicode, integer extremes and binary delimiters.
+
+| Property | What must hold |
+| --- | --- |
+| Round trip | The stateless decoder returns the original value and consumes the full encoding. |
+| Decoder equivalence | Both decoders agree on values and lengths. The incremental decoder ends idle. |
+| Fragmentation | Whole, bytewise, fixed, uneven and randomly split input yield the same frame. Nested fixtures force splits inside UTF-8, CRLF and binary payloads. |
+| Pipelining | Two to eight frames retain their order and exact boundaries. Each feed consumes only the available prefix through the next boundary. |
+| Determinism | Repeated encoding preserves the value, prior output bytes and the result after clearing the buffer. |
+| Binary preservation | An independently built length header, raw payload and CRLF match the encoding. Both decoders preserve every byte. |
+| Lifecycle | Empty feeds, EOF, truncation, failed state, reset and reuse follow the documented contract. |
+
+The pipeline test records end offsets during encoding and checks each decoder against them. This catches byte-count errors even when both decoders return equal values. Existing full-size tests check budget exhaustion and renewal across frames.
+
+Each property runs 256 generated cases by default. Shrinking searches for a simpler failing input, for example by dropping children or shortening a payload. Saved seeds replay before fresh cases. Follow the [rerun instructions](../README.md#generated-protocol-tests) for single properties and extended verification. Bounded samples leave combinations unexplored, and shared implementation assumptions can affect both decoders. Exact-byte and boundary tests provide independent checks.
+
 ## Phase 3C incremental RESP2 decoding
 
 The library offers two parsing strategies. Use `decode(&input)` when the caller already retains a contiguous frame or needs to retry the same bytes. Use one `IncrementalDecoder` per fragmented stream to retain parsing progress between calls. The independent stateless implementation provides a reference for differential tests. Both paths use the same `Frame`, `ProtocolError`, prefix checks, UTF-8 width calculation and [decoder limits](#decoder-limits).
