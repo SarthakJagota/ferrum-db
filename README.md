@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 3E** serves RESP2 requests on `127.0.0.1:6380` using blocking standard-library TCP. It supports **PING** and **ECHO** on one persistent connection at a time. Storage and other Redis commands are still planned. This is a small subset of Redis.
+**Phase 4A** adds an independent in-memory storage library for binary keys and string values. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
 
 ## Supported commands
 
@@ -36,13 +36,40 @@ A valid frame with an unknown command, wrong arity or invalid argument types get
 - [x] RESP2 over TCP with PING, ECHO, persistent connections and pipelining
 - [ ] Concurrent client connections with Tokio
 - [ ] Redis CLI compatibility
-- [ ] In-memory key-value storage, additional Redis commands, and Redis data structures
+- [x] Standalone in-memory storage with binary keys and string values
+- [ ] Connect storage to commands and add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
 - [ ] CI/CD and Docker deployment
+
+## Use the storage library
+
+`ferrumdb::storage` owns its data independently of TCP connections and RESP2 frames. Keys are case-sensitive byte sequences. `Value::String` holds arbitrary bytes, including empty data, NUL, CRLF and invalid UTF-8.
+
+```rust
+use ferrumdb::storage::{Store, Value};
+
+fn main() {
+    let mut store = Store::new();
+    let key = b"\0\xff\r\n";
+    let bytes = b"\x80\0data";
+    assert_eq!(store.set(key.to_vec(), Value::String(bytes.to_vec())), None);
+    assert_eq!(store.get(key), Some(&Value::String(bytes.to_vec())));
+
+    let old = store.set(key.to_vec(), Value::String(Vec::new()));
+    assert_eq!(old, Some(Value::String(bytes.to_vec())));
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.delete(key), Some(Value::String(Vec::new())));
+    assert_eq!(store.get(key), None);
+}
+```
+
+`set` takes ownership of the key and value. A new key returns `None`. Replacing a value returns the old one without increasing `len()`. `get` borrows a value from the store. `delete` transfers the removed value to the caller. A missing key returns `None` even when other keys hold empty strings. `contains_key` checks membership, `is_empty` checks for zero keys and `clear` drops all entries while retaining map capacity.
+
+Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. The store has no configured memory limit, expiration, eviction or persistence. `SET`, `GET` and `DEL` are unavailable over TCP.
 
 ## Encode a RESP2 frame
 
@@ -188,6 +215,12 @@ cargo test
 ```
 
 Run `cargo test --lib command::tests` to check dispatch without sockets or `cargo test --test tcp_server` for TCP exchanges. Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+
+### Storage tests
+
+Run `cargo test --test storage --test storage_properties` for public API tests and six properties. `cargo test --doc` runs the storage example. One property compares operation sequences against a vector with linear lookup after every step. Each property uses 256 cases with seed `314159` by default.
+
+For 2,000 cases per property, follow the [extended test commands](#generated-protocol-tests) below with `storage_properties` in place of `resp2_properties`. To isolate the reference model, run `cargo test --test storage_properties operations_match_linear_model -- --exact`. Preserve useful failure seeds in `tests/storage_properties.proptest-regressions`.
 
 ### Generated protocol tests
 

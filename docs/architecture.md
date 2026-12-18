@@ -1,5 +1,52 @@
 # FerrumDB architecture
 
+## Phase 4A in-memory storage
+
+`src/storage.rs` exposes `Store` and `Value` as a standalone library. The TCP server still handles only PING and ECHO. Storage has no dependency on sockets, commands or RESP2. A database value can outlive its request, and protocol types such as an error reply have no place in stored data.
+
+### Data model and ownership
+
+`Store::new()` and `Store::default()` create an empty `HashMap<Vec<u8>, Entry>` using the standard hasher. The private `Entry` owns one `Value`. Its only current variant, `Value::String(Vec<u8>)`, stores bytes without text conversion. Both keys and values can be empty, contain delimiters or hold invalid UTF-8. Key comparisons include every byte and distinguish case.
+
+| Operation | Ownership and result |
+| --- | --- |
+| `set(key, value)` | Takes both vectors by value. A new key returns `None`. An overwrite keeps the original equal key, drops the incoming duplicate key and returns the old value without changing the count. |
+| `get(key)` | Accepts a byte slice and returns `Option<&Value>`. A present empty string returns `Some` containing a reference to the empty value. Absence is `None`. |
+| `delete(key)` | Drops the stored key and returns ownership of the value, or `None` if absent. |
+| `contains_key(key)` | Checks for a matching key without copying its payload. |
+| `len()` and `is_empty()` | Report the logical number of keys and whether it is zero. |
+| `clear()` | Drops every entry and retains the map allocation for reuse. |
+
+See the [compiling storage example](../README.md#use-the-storage-library). The effective signature of `get` is `fn get<'a>(&'a self, key: &[u8]) -> Option<&'a Value>`. The slice may expire before the result. The store must remain alive, and Rust prevents a mutable borrow of the store while the returned reference is still in use. Replaced and removed values can outlive the store.
+
+### Lookup and cost
+
+`Vec<u8>` implements [Borrow](https://doc.rust-lang.org/std/borrow/trait.Borrow.html) for `[u8]`. Their hash and equality behavior agree. The map can hash a borrowed slice and compare candidate keys directly, without creating a temporary vector. Collisions can require more comparisons. Only matching bytes identify a key. No behavior relies on iteration order.
+
+Let K be the key length, N the number of entries and C the table capacity. The [standard collection costs](https://doc.rust-lang.org/std/collections/index.html#performance) describe expected table work. Hashing costs O(K), and comparing two equal-length keys can examine all K bytes.
+
+| Operation | Expected cost and additional work |
+| --- | --- |
+| `get`, `contains_key` | O(K + 1) with an expected constant number of probes. No traversal of the value. |
+| `set` | Expected amortized O(K + 1) for already owned inputs of comparable key lengths. Growth can allocate a larger table, move N entries and rehash their key bytes. Preparing the input vectors costs extra. |
+| `delete` | Expected O(K + 1) plus releasing the removed key allocation. The caller controls when the value is dropped. |
+| `len`, `is_empty` | O(1). |
+| `clear` | Budget for O(C) table work plus dropping N keys and values. Actual work can vary with occupancy and the implementation. |
+
+These lookup estimates assume ordinary collision rates. A single operation can cost more. Moving a vector transfers its descriptor. Its payload bytes stay in their existing allocation.
+
+### Memory and extension points
+
+Memory includes table capacity, bookkeeping, key and value descriptors, and each vector's allocated capacity including spare bytes. Old and new payloads may coexist during replacement. Dropping an owned byte vector releases its buffer to the allocator. [Removing entries or clearing the map](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.clear) does not imply that the table shrinks or that the operating system reclaims memory immediately. Dropping the store also releases its table.
+
+There is no store-level size limit, persistence or synchronization. Protocol limits apply only during decoding. A future command layer can borrow the store for a request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
+
+### Storage verification
+
+The unit test checks buffer ownership and borrowed reads. Integration tests exercise the public API, including growth to 10,000 keys and replacement of 1 MiB values. Six generated properties exercise byte round trips, replacement, deletion, independent keys, clearing and mixed operations.
+
+The sequence test generates 1–48 operations over four reusable key slots. It draws keys of 0–32 bytes and payloads of 0–256 bytes. A vector of key-value pairs uses linear search and compares actual key bytes, so duplicate slots can refer to one key. After each set, get, delete, membership check or clear, the test compares results, count, emptiness, membership and values across the pool. [Run or replay the tests](../README.md#storage-tests) with a fixed seed. These bounded checks sample possible histories and cannot prove correctness for all inputs.
+
 ## Phase 3E RESP2 over TCP
 
 FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) on `127.0.0.1:6380`. See the [client examples](../README.md#try-the-server) for `redis-cli -2` and `python examples/resp2_client.py`. Inline commands and RESP3 are unsupported.
@@ -36,7 +83,7 @@ For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\
 
 The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. The largest current encoded reply is a 16 MiB payload plus 13 framing bytes. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
 
-All state is local to a blocking connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts. When storage arrives, the server can own the store across connections and lend it to command execution. The read, framing and ordered write logic can stay the same.
+All state is local to a blocking connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts. When commands use storage, the server can own the store across connections and lend it to command execution. The read, framing and ordered write logic can stay the same.
 
 ### Verification
 
@@ -206,7 +253,7 @@ ferrumdb/
 │   │   ├── error.rs
 │   │   └── encoder.rs
 │   ├── command.rs
-│   ├── storage/
+│   ├── storage.rs
 │   ├── persistence/
 │   └── replication/
 ├── tests/
@@ -215,6 +262,8 @@ ferrumdb/
 │   ├── resp2_encoder.rs
 │   ├── resp2_properties.rs
 │   ├── startup.rs
+│   ├── storage.rs
+│   ├── storage_properties.rs
 │   └── tcp_server.rs
 ├── benches/
 ├── docs/
