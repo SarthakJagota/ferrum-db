@@ -2,7 +2,21 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 3D** tests the RESP2 encoder and both decoders with reproducible, generated inputs. The protocol library uses only the Rust standard library. The executable still echoes raw bytes on `127.0.0.1:6380`, one persistent connection at a time. TCP protocol integration, commands, storage, and `redis-cli` compatibility are future work.
+**Phase 3E** serves RESP2 requests on `127.0.0.1:6380` using blocking standard-library TCP. It supports **PING** and **ECHO** on one persistent connection at a time. Storage and other Redis commands are still planned. This is a small subset of Redis.
+
+## Supported commands
+
+Send a nonempty RESP2 array of bulk strings. The first element names the command, matched without regard to ASCII case. Message bytes can include NUL, CRLF or invalid UTF-8.
+
+| Command | Example | Exact reply |
+| --- | --- | --- |
+| [PING](https://redis.io/docs/latest/commands/ping/) | `PING` | `+PONG\r\n` |
+| PING with one message | `PING hello` | `$5\r\nhello\r\n` |
+| [ECHO](https://redis.io/docs/latest/commands/echo/) | `ECHO hello` | `$5\r\nhello\r\n` |
+
+TCP can split a request across reads or deliver several in one read. The server retains partial frames and writes each complete request's reply in order. Clients can pipeline requests by sending several before reading any replies.
+
+A valid frame with an unknown command, wrong arity or invalid argument types gets a single `-ERR` reply. The connection stays open. Malformed framing, decoder limit violations and truncated requests end the connection after a best-effort error reply. Inline text commands and RESP3 are unsupported.
 
 ## Objectives
 
@@ -14,15 +28,15 @@ FerrumDB is a Rust systems engineering project to build a high-performance, Redi
 ## Roadmap
 
 - [x] Cargo project, version banner, and startup smoke test
-- [x] Sequential TCP echo server and loopback integration tests
+- [x] Sequential TCP listener and loopback integration tests
 - [x] RESP2 frame types and binary-safe encoding
 - [x] Stateless RESP2 decoding with size, depth, and node limits
 - [x] Incremental RESP2 decoding across fragmented reads
 - [x] Bounded property and differential testing of the protocol library
-- [ ] TCP protocol integration
+- [x] RESP2 over TCP with PING, ECHO, persistent connections and pipelining
 - [ ] Concurrent client connections with Tokio
 - [ ] Redis CLI compatibility
-- [ ] In-memory key-value storage, Redis commands, and Redis data structures
+- [ ] In-memory key-value storage, additional Redis commands, and Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
@@ -39,12 +53,12 @@ use ferrumdb::protocol::{Frame, encode};
 
 fn main() -> std::io::Result<()> {
     let frame = Frame::Array(vec![
-        Frame::BulkString(b"GET".to_vec()),
-        Frame::BulkString(b"key".to_vec()),
+        Frame::BulkString(b"ECHO".to_vec()),
+        Frame::BulkString(b"hello".to_vec()),
     ]);
     let mut output = Vec::new();
     encode(&frame, &mut output)?;
-    assert_eq!(output, b"*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n");
+    assert_eq!(output, b"*2\r\n$4\r\nECHO\r\n$5\r\nhello\r\n");
     Ok(())
 }
 ```
@@ -142,29 +156,25 @@ Listening on 127.0.0.1:6380
 
 Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
 
-## Try it on Windows
+## Try the server
 
-Leave `cargo run` running in the first PowerShell window. In a second window, run the following with Python 3 installed. Substitute `py -3` for `python` if you use the Windows Python launcher.
+Keep `cargo run` open. In a second terminal, run the [Python 3 client](examples/resp2_client.py) with the standard library. On Windows, `py -3` can replace `python`.
 
-```powershell
-@'
-import socket
-
-with socket.create_connection(("127.0.0.1", 6380), timeout=5) as client:
-    for payload in (b"hello", b"\x00\xffFerrumDB"):
-        client.sendall(payload)
-        received = bytearray()
-        while len(received) < len(payload):
-            chunk = client.recv(len(payload) - len(received))
-            if not chunk:
-                raise EOFError("Server closed before the echo was complete")
-            received.extend(chunk)
-        assert received == payload
-        print("Echo verified", bytes(received))
-'@ | python -
+```sh
+python examples/resp2_client.py
 ```
 
-Expect two `Echo verified` lines. Run the snippet again to test a new connection. TCP carries an ordered stream of bytes, so a single `recv` may return only part of what was sent. The client uses the known payload length to decide when each echo is complete.
+The client checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
+
+If `redis-cli` is installed and supports `-2`, try these RESP2 commands.
+
+```sh
+redis-cli -2 -h 127.0.0.1 -p 6380 PING
+redis-cli -2 -h 127.0.0.1 -p 6380 PING hello
+redis-cli -2 -h 127.0.0.1 -p 6380 ECHO FerrumDB
+```
+
+The expected values are `PONG`, `hello` and `FerrumDB`. Clients that require additional initialization commands may fail. The Python check exercises the wire protocol independently of CLI compatibility.
 
 ## Development checks
 
@@ -177,7 +187,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+Run `cargo test --lib command::tests` to check dispatch without sockets or `cargo test --test tcp_server` for TCP exchanges. Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
 
 ### Generated protocol tests
 
@@ -206,4 +216,4 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-An idle client or a client that stops reading echoes can block every queued client. The incremental decoder returns a value only after the entire frame has arrived. The [architecture notes](docs/architecture.md) describe planned connection handling and migration to Tokio.
+An idle sender or slow reader can delay every queued client. Production sockets have no timeout. Each connection reuses a 4096-byte read buffer and one response buffer. The decoder materializes a complete request before dispatch. Message ownership moves into the reply before encoding. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for memory bounds and future storage integration.

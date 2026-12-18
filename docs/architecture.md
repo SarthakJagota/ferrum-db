@@ -1,5 +1,47 @@
 # FerrumDB architecture
 
+## Phase 3E RESP2 over TCP
+
+FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) on `127.0.0.1:6380`. See the [client examples](../README.md#try-the-server) for `redis-cli -2` and `python examples/resp2_client.py`. Inline commands and RESP3 are unsupported.
+
+### Connection lifecycle
+
+1. `src/main.rs` prints the version banner. `--version` exits immediately. Otherwise the process binds the listener and prints the address only on success. A bind failure reports the address and OS error.
+2. `server::serve` accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
+3. `handle_connection` creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
+4. Each successful feed advances the borrowed slice by exactly the consumed count. A zero or out-of-range count ends the connection defensively. A partial request stays in the decoder, even across a split CRLF or binary payload.
+5. For each completed frame, `command::execute` returns a reply. The server clears the output vector, encodes the reply and calls `write_all` before feeding any remaining suffix. Pipelined commands therefore receive replies in order with at most one reply pending. A partial second request never delays a complete first reply.
+6. A zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state, then the listener continues.
+
+### Commands and failure handling
+
+`src/command.rs` accepts a nonempty array of bulk strings. It compares the name with `eq_ignore_ascii_case` on bytes and consumes the array by value. It does not use sockets. The protocol module knows nothing about commands.
+
+| Request | Reply |
+| --- | --- |
+| [PING](https://redis.io/docs/latest/commands/ping/) | `+PONG\r\n` |
+| `PING hello` | `$5\r\nhello\r\n` |
+| [ECHO](https://redis.io/docs/latest/commands/echo/) `hello` | `$5\r\nhello\r\n` |
+
+For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\n$2\r\nhi\r\n` produces `+PONG\r\n$2\r\nhi\r\n`. TCP can split either stream at any byte.
+
+| Category | Action |
+| --- | --- |
+| Complete frame with wrong shape, non-bulk arguments, unknown name or wrong arity | Send one fixed `-ERR` line and continue at the known boundary. No client bytes enter the error text. |
+| Malformed input or decoder limit exceeded | Attempt `-ERR protocol error\r\n` and close. The parser cannot identify a safe restart boundary. |
+| EOF during a frame | Attempt `-ERR truncated request\r\n` and close. |
+| Read, encoding or write failure | End this connection, log the local diagnostic and resume accepting. A disconnected peer may never receive an error response. |
+
+### Ownership, limits and future storage
+
+The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. The largest current encoded reply is a 16 MiB payload plus 13 framing bytes. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
+
+All state is local to a blocking connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts. When storage arrives, the server can own the store across connections and lend it to command execution. The read, framing and ordered write logic can stay the same.
+
+### Verification
+
+Command unit tests exercise the dispatcher without TCP. `tests/tcp_server.rs` queues clients on ephemeral loopback ports, bounds accepts and sets read and write deadlines on both ends. Scoped test threads join on return. The large pipeline test drains replies while writing. Tests compare exact bytes across arbitrary short reads. The Python example checks persistent exchanges and a half-closed pipeline against the executable.
+
 ## Phase 3D protocol testing
 
 Unit tests check internal budgets and operation counts. Integration tests exercise the public codec with exact wire examples, malformed fragments and maximum-size fixtures. The additional `resp2_properties` integration target uses `proptest` as a development dependency to check invariants across generated inputs. All generated cases use in-memory slices and owned frames.
@@ -68,7 +110,7 @@ The example alternates measurement order and uses three warmup rounds and eleven
 
 ## Phase 3B RESP2 decoding
 
-`src/protocol/decoder.rs` implements `decode(input: &[u8]) -> Result<Option<(Frame, usize)>, ProtocolError>`. It shares the encoder's owned `Frame` type and nesting limit. `src/protocol/error.rs` implements typed errors, `Display`, and `std::error::Error`. The library has no socket dependencies. The executable continues to serve TCP echoes.
+`src/protocol/decoder.rs` implements `decode(input: &[u8]) -> Result<Option<(Frame, usize)>, ProtocolError>`. It shares the encoder's owned `Frame` type and nesting limit. `src/protocol/error.rs` implements typed errors, `Display`, and `std::error::Error`. The decoder has no socket dependencies.
 
 ### Reading one frame
 
@@ -103,7 +145,7 @@ The stateless decoder retains no state across calls. Resubmitting a growing inco
 
 ## Phase 3A RESP2 encoding
 
-The protocol library and TCP echo server run independently. The encoder works entirely in memory. The server still forwards the bytes it reads from each socket.
+The encoder works entirely in memory. The server supplies a reusable output vector for each connection.
 
 | File | Responsibility |
 | --- | --- |
@@ -127,45 +169,6 @@ A bulk string owns a `Vec<u8>`. Its `$` header contains the byte length, followe
 3. After validation, the writer appends headers and data in order. `write!` formats decimal numbers directly into the vector. `extend_from_slice` copies bulk bytes without decoding. Multiple calls append consecutive frames. Use `clear()` between independent outputs to retain capacity.
 
 Validation adds a traversal but skips scanning bulk payloads. For a frame with N nodes, B encoded bytes, and depth D, encoding takes amortized O(N + B) time and O(D) auxiliary stack space. The destination needs B additional bytes and may grow. The encoder has no separate byte-size limit and requires the complete frame and output in memory.
-
-### Future TCP integration
-
-A future connection handler will own an incremental decoder and feed each new read, looping over unconsumed suffixes. At EOF it will call `finish()`. Protocol errors can close the connection. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order.
-
-## Phase 2 TCP echo server
-
-FerrumDB currently echoes TCP bytes using blocking standard-library I/O. Run `cargo run` to start the server on `127.0.0.1:6380`. The [Windows example](../README.md#try-it-on-windows) exercises two exchanges over a single connection.
-
-| File | Responsibility |
-| --- | --- |
-| `src/main.rs` | Parse the optional `--version` flag, print the banner, start the server, and report startup or listener failures through the process exit code. |
-| `src/lib.rs` | Expose the server and protocol modules to the binary and integration tests. |
-| `src/server.rs` | Bind a listener, handle connections sequentially, and isolate each client's echo loop. |
-| `tests/startup.rs` | Run the executable with `--version` and check its output and exit status. |
-| `tests/tcp_server.rs` | Exercise production networking on ephemeral loopback ports, including binary transfers, disconnects, and errors. |
-
-### Connection lifecycle
-
-1. The version flag exits before binding. During normal startup, the server binds the loopback address and announces it only after success. Bind errors include the address and OS diagnostic.
-2. The listener's incoming iterator blocks until a connection arrives. The server owns the accepted `TcpStream` and lends it mutably to the private echo handler.
-3. The handler allocates one 4096-byte buffer per connection. For each positive read count, it passes exactly `&buffer[..count]` to `write_all`. That call handles short writes. No text decoding occurs.
-4. An interrupted read is retried. A zero-byte read signals EOF, including when a client closes just its write side. The handler returns and Rust drops the stream, closing the server's socket. A reset or broken pipe ends only that client's turn and produces a client diagnostic.
-5. The server resumes accepting. Interrupted accepts and connections dropped while queued are skipped. Other listener errors propagate to the entry point, which exits with failure.
-
-TCP preserves byte order but carries no application message boundaries. A write can span several reads, and a read can include bytes from several writes. The echo handler can forward each chunk immediately. Future protocol integration will use the consumed count to separate frames in the receive buffer.
-
-### Sequential execution and testing
-
-Blocking I/O lets this phase establish the socket lifecycle without a scheduler or shared state. An idle peer can hold the read indefinitely, and a slow reader can block a write. Other clients may complete a TCP handshake and wait in the OS queue until the current stream closes. Production sockets have no idle timeout or graceful shutdown command.
-
-The binary passes the listener's incoming iterator to `serve`. Tests limit the same iterator to the number of connected clients and set socket timeouts on both ends. Scoped test threads join before the test returns. The large transfer test reads while writing to prevent both peers from waiting on full buffers.
-
-## Planned request flow
-
-1. The server reads TCP bytes into a per-connection buffer and passes the available bytes to the RESP2 decoder.
-2. The decoder distinguishes a complete frame, incomplete input, and malformed input. The incremental decoder retains partial progress until the next read. Bulk strings remain bytes so keys and values can contain arbitrary binary data.
-3. The command layer validates the command name and arguments, then invokes operations on the store. It decides command semantics and produces a logical reply.
-4. The server maps the reply to a RESP2 frame, encodes it, and writes it to the client. Pipelined replies preserve request order on each connection.
 
 ## Planned responsibilities
 
@@ -202,7 +205,7 @@ ferrumdb/
 │   │   ├── incremental.rs
 │   │   ├── error.rs
 │   │   └── encoder.rs
-│   ├── commands/
+│   ├── command.rs
 │   ├── storage/
 │   ├── persistence/
 │   └── replication/
@@ -210,6 +213,7 @@ ferrumdb/
 │   ├── resp2_decoder.rs
 │   ├── resp2_incremental.rs
 │   ├── resp2_encoder.rs
+│   ├── resp2_properties.rs
 │   ├── startup.rs
 │   └── tcp_server.rs
 ├── benches/
