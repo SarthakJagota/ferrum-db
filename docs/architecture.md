@@ -1,5 +1,51 @@
 # FerrumDB architecture
 
+## Phase 3C incremental RESP2 decoding
+
+The library offers two parsing strategies. Use `decode(&input)` when the caller already retains a contiguous frame or needs to retry the same bytes. Use one `IncrementalDecoder` per fragmented stream to retain parsing progress between calls. The independent stateless implementation provides a reference for differential tests. Both paths use the same `Frame`, `ProtocolError`, prefix checks, UTF-8 width calculation and [decoder limits](#decoder-limits).
+
+### Lifecycle and byte ownership
+
+`new()` and `Default` start at an idle boundary. Each `feed(&[u8])` borrows new bytes for that call. On success, the consumed count refers only to that slice. A nonempty slice always advances. An incomplete result consumes the full slice, and an empty slice returns `(0, None)`. On completion, process the returned frame and feed any suffix again. The decoder retains no references to the caller's buffer. See the [working example](../README.md#decode-fragmented-input).
+
+| State | Work and transition |
+| --- | --- |
+| `Type` | Validate one prefix and start a line. At least one pending array means the next value is a child. |
+| `Line` | Consume text or accumulate checked decimal digits. CR ends the header content. Bare LF is invalid. |
+| `LineLf` | Require LF, then emit a scalar, begin a bulk payload or open an array. |
+| `Bulk` | Copy the largest available payload slice up to the remaining length. Embedded CRLF is data. |
+| `BulkCr`, `BulkLf` | Check the two payload terminator bytes independently, then move the byte vector into a frame. |
+| `Failed` | Reject further input and EOF checks with `DecoderFailed` until reset. |
+
+`is_idle()` requires both the type state and an empty array stack. `finish()` checks EOF without consuming bytes. A clean boundary succeeds. EOF in any unfinished state produces `TruncatedFrame` and enters the failed state. A malformed frame or exhausted budget also enters that state, returning the original typed error on the failing call. An error carries no consumed count. `reset()` explicitly drops partial allocations and restores the initial state and budgets. Never assume the remaining bytes after an error start a valid frame.
+
+### Stack and budgets
+
+Each nonempty array pushes its expected count and an initially empty vector. A completed child moves into the top vector once. A full vector moves into an array frame and the decoder repeats the attachment up the stack until it reaches an unfinished parent or returns the root. Empty arrays count toward depth and finish immediately. A null array is a leaf, even at depth 64.
+
+The root occupies one of 100,000 nodes. Array declarations debit all direct children from the shared node budget. Every wire byte, including delimiters, debits the 32 MiB frame budget. Opening an array sets aside three bytes per pending sibling, the length of `+\r\n`. Starting the next child releases its allowance. The parser checks minimum completion costs while digits arrive, including the 16 MiB bulk limit, 65,536 direct children and room for terminators. Completing a root renews both budgets before the next pipelined value.
+
+### Work and memory
+
+Signed numbers accumulate digit by digit, including the negative range down to `i64::MIN`. Text is limited to 64 KiB of content. Validated text stays in a `String`. Only the current UTF-8 sequence, at most four bytes, can be rechecked. Bulk storage grows with received bytes. No allocation reserves a declared bulk size or child count in advance. `mem::take` transfers strings and vectors into completed frames.
+
+For N supplied bytes and V completed values, byte processing and amortized vector growth take O(N + V) work. Each child attaches once and each array is pushed and popped once. Since V is bounded by the wire bytes, total work is amortized O(N) across nonempty feeds. Each extra empty call costs O(1). Owned data occupies O(P + V) space for P payload bytes, plus O(D) explicit stack space for depth D. Allocator capacity can exceed logical length. A failed decoder retains partial allocations until reset or drop. The decoder materializes complete values and copies received payload bytes into their owned storage.
+
+Unit tests count consumed bytes, line updates, and child attachments. Integration tests compare decoded values and consumed lengths against the reference across splits. With multiple faults, the incremental path can reject an earlier byte before seeing a later malformed delimiter or numeric overflow. Tests compare exact error categories on unambiguous inputs and acceptance on arbitrary byte combinations.
+
+### Fragmented-array experiment
+
+Run `cargo run --release --example fragmented_array`. This local run used Rust 1.100.1, x86-64 MSVC, Windows 11 build 26300 and a 12th Gen Intel Core i5-12450H. Each fixture is a RESP2 array of repeated `:1\r\n` integers. Both paths receive the same sequence of 16-byte increments, including the final short chunk. The stateless path borrows growing prefixes. The incremental path feeds new slices only. Both check total consumption and produce the expected array before timing.
+
+| Elements | Wire bytes | Stateless median (µs) | Incremental median (µs) | Ratio |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 406 | 44.460 | 2.680 | 16.59× |
+| 500 | 2,006 | 937.000 | 11.740 | 79.81× |
+| 1,000 | 4,007 | 3,667.220 | 22.740 | 161.27× |
+| 2,000 | 8,007 | 16,462.720 | 50.660 | 324.96× |
+
+The example alternates measurement order and uses three warmup rounds and eleven measured rounds per size. Each sample is the elapsed time for five complete parses divided by five, including output destruction. The table reports the median per path and their ratio. `black_box` keeps inputs and outputs observable to the optimizer. Fixture construction is outside the timer. Results depend on scheduling, CPU frequency, compiler, payload shape and fragment size. This workload emphasizes repeated parsing of earlier siblings. It excludes networking, Redis, and command execution.
+
 ## Phase 3B RESP2 decoding
 
 `src/protocol/decoder.rs` implements `decode(input: &[u8]) -> Result<Option<(Frame, usize)>, ProtocolError>`. It shares the encoder's owned `Frame` type and nesting limit. `src/protocol/error.rs` implements typed errors, `Display`, and `std::error::Error`. The library has no socket dependencies. The executable continues to serve TCP echoes.
@@ -33,7 +79,7 @@ The cursor borrows input for one call. Complete text and bulk values own their b
 
 For B bytes examined or copied and N visited values, a call takes O(B + N) time and O(D) auxiliary stack space at array depth D. Owned values require O(P + N) space for P payload bytes and the tree, including partially built arrays. The wire limit bounds encoded size. Heap usage also includes vector capacity, frame metadata, and allocator overhead.
 
-The decoder retains no state across calls. Resubmitting a growing incomplete line or array one byte at a time can take quadratic total work. Future incremental decoding can retain the cursor and partial array state per connection, resume after reads, and process consecutive frames in order.
+The stateless decoder retains no state across calls. Resubmitting a growing incomplete line or array one byte at a time can take quadratic total work. The incremental API addresses that cost by retaining each stream's partial values.
 
 ## Phase 3A RESP2 encoding
 
@@ -64,7 +110,7 @@ Validation adds a traversal but skips scanning bulk payloads. For a frame with N
 
 ### Future TCP integration
 
-A future connection handler will retain incomplete input across reads. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order.
+A future connection handler will own an incremental decoder and feed each new read, looping over unconsumed suffixes. At EOF it will call `finish()`. Protocol errors can close the connection. The command layer will interpret decoded frames and return replies. The server will pass each reply to the encoder and write the resulting bytes to the socket in request order.
 
 ## Phase 2 TCP echo server
 
@@ -97,7 +143,7 @@ The binary passes the listener's incoming iterator to `serve`. Tests limit the s
 ## Planned request flow
 
 1. The server reads TCP bytes into a per-connection buffer and passes the available bytes to the RESP2 decoder.
-2. The decoder distinguishes a complete frame, incomplete input, and malformed input. Incomplete input stays buffered for the next read. Bulk strings remain bytes so keys and values can contain arbitrary binary data.
+2. The decoder distinguishes a complete frame, incomplete input, and malformed input. The incremental decoder retains partial progress until the next read. Bulk strings remain bytes so keys and values can contain arbitrary binary data.
 3. The command layer validates the command name and arguments, then invokes operations on the store. It decides command semantics and produces a logical reply.
 4. The server maps the reply to a RESP2 frame, encodes it, and writes it to the client. Pipelined replies preserve request order on each connection.
 
@@ -133,6 +179,7 @@ ferrumdb/
 │   │   ├── mod.rs
 │   │   ├── frame.rs
 │   │   ├── decoder.rs
+│   │   ├── incremental.rs
 │   │   ├── error.rs
 │   │   └── encoder.rs
 │   ├── commands/
@@ -141,6 +188,7 @@ ferrumdb/
 │   └── replication/
 ├── tests/
 │   ├── resp2_decoder.rs
+│   ├── resp2_incremental.rs
 │   ├── resp2_encoder.rs
 │   ├── startup.rs
 │   └── tcp_server.rs
