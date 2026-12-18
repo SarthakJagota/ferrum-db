@@ -1,6 +1,9 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
+use crate::command;
+use crate::protocol::{Frame, IncrementalDecoder, encode};
+
 /// Bind the listener and preserve the OS error kind for callers.
 pub fn bind(address: &str) -> io::Result<TcpListener> {
     TcpListener::bind(address)
@@ -21,21 +24,64 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
             },
         };
 
-        if let Err(error) = echo(&mut stream) {
+        if let Err(error) = handle_connection(&mut stream) {
             eprintln!("Client error: {error}");
         }
     }
     Ok(())
 }
 
-fn echo(stream: &mut TcpStream) -> io::Result<()> {
-    let mut buffer = [0; 4096];
+fn handle_connection(stream: &mut TcpStream) -> io::Result<()> {
+    let mut decoder = IncrementalDecoder::new();
+    let mut input = [0; 4096];
+    let mut output = Vec::new();
+
     loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(count) => stream.write_all(&buffer[..count])?,
+        let count = match stream.read(&mut input) {
+            Ok(0) => {
+                if decoder.finish().is_err() {
+                    // A peer that half-closed its write side can still read errors.
+                    reply(
+                        stream,
+                        &mut output,
+                        Frame::Error("ERR truncated request".into()),
+                    )?;
+                }
+                return Ok(());
+            }
+            Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
+        };
+
+        // A read may end inside a frame or contain several pipelined requests.
+        let mut remaining = &input[..count];
+        while !remaining.is_empty() {
+            let (used, request) = match decoder.feed(remaining) {
+                Ok(result) => result,
+                // There is no reliable next frame boundary after a framing error.
+                Err(_) => {
+                    return reply(
+                        stream,
+                        &mut output,
+                        Frame::Error("ERR protocol error".into()),
+                    );
+                }
+            };
+            if used == 0 || used > remaining.len() {
+                return Err(io::Error::other("invalid decoder progress"));
+            }
+            remaining = &remaining[used..];
+            if let Some(request) = request {
+                reply(stream, &mut output, command::execute(request))?;
+            }
         }
     }
+}
+
+fn reply(stream: &mut TcpStream, output: &mut Vec<u8>, response: Frame) -> io::Result<()> {
+    output.clear();
+    encode(&response, output)?;
+    drop(response);
+    stream.write_all(output)
 }
