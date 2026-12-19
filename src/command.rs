@@ -1,9 +1,11 @@
 //! Execute complete RESP2 requests without depending on a socket.
 
 use crate::protocol::Frame;
+use crate::storage::{Store, Value};
 
-/// Consume the request so a message can move directly into its reply.
-pub fn execute(request: Frame) -> Frame {
+/// Consume a complete request. The reply owns its bytes, so the borrow of
+/// the database ends before the caller encodes or writes the response.
+pub fn execute(request: Frame, store: &mut Store) -> Frame {
     let Frame::Array(items) = request else {
         return Frame::Error("ERR expected a command array".into());
     };
@@ -11,24 +13,67 @@ pub fn execute(request: Frame) -> Frame {
     let Some(Frame::BulkString(name)) = args.next() else {
         return Frame::Error("ERR expected a bulk string command name".into());
     };
+
+    let delete = name.eq_ignore_ascii_case(b"DEL");
+    if delete || name.eq_ignore_ascii_case(b"EXISTS") {
+        if args.len() == 0 {
+            return wrong_arity(if delete { "del" } else { "exists" });
+        }
+        // Borrow the request buffers. Validate even the last key before
+        // calling delete_many, so a bad argument cannot cause a partial DEL.
+        let mut keys = Vec::with_capacity(args.len());
+        for arg in args.as_slice() {
+            let Frame::BulkString(key) = arg else {
+                return invalid_argument();
+            };
+            keys.push(key.as_slice());
+        }
+        let count = if delete {
+            store.delete_many(&keys)
+        } else {
+            store.exists(&keys)
+        };
+        // Both counts are bounded by the number of arguments in the frame.
+        return match i64::try_from(count) {
+            Ok(n) => Frame::Integer(n),
+            Err(_) => Frame::Error("ERR key count out of range".into()),
+        };
+    }
+
     if !args
         .as_slice()
         .iter()
         .all(|arg| matches!(arg, Frame::BulkString(_)))
     {
-        return Frame::Error("ERR arguments must be bulk strings".into());
+        return invalid_argument();
     }
 
     if name.eq_ignore_ascii_case(b"PING") {
         match (args.next(), args.next()) {
             (None, _) => Frame::SimpleString("PONG".into()),
             (Some(message), None) => message,
-            _ => Frame::Error("ERR wrong number of arguments for 'ping' command".into()),
+            _ => wrong_arity("ping"),
         }
     } else if name.eq_ignore_ascii_case(b"ECHO") {
         match (args.next(), args.next()) {
             (Some(message), None) => message,
-            _ => Frame::Error("ERR wrong number of arguments for 'echo' command".into()),
+            _ => wrong_arity("echo"),
+        }
+    } else if name.eq_ignore_ascii_case(b"SET") {
+        let (Some(Frame::BulkString(key)), Some(Frame::BulkString(value)), None) =
+            (args.next(), args.next(), args.next())
+        else {
+            return wrong_arity("set");
+        };
+        store.set(key, Value::String(value));
+        Frame::SimpleString("OK".into())
+    } else if name.eq_ignore_ascii_case(b"GET") {
+        let [Frame::BulkString(key)] = args.as_slice() else {
+            return wrong_arity("get");
+        };
+        match store.get(key) {
+            Some(Value::String(bytes)) => Frame::BulkString(bytes.clone()),
+            None => Frame::NullBulkString,
         }
     } else {
         // Never interpolate arbitrary command bytes into a single-line error.
@@ -36,137 +81,15 @@ pub fn execute(request: Frame) -> Frame {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::protocol::{decode, encode};
-
-    fn bulk(bytes: &[u8]) -> Frame {
-        Frame::BulkString(bytes.to_vec())
-    }
-
-    fn run(parts: &[&[u8]]) -> Frame {
-        execute(Frame::Array(
-            parts.iter().map(|bytes| bulk(bytes)).collect(),
-        ))
-    }
-
-    fn assert_error(response: Frame, expected: &str) {
-        assert_eq!(response, Frame::Error(expected.into()));
-        let mut wire = Vec::new();
-        encode(&response, &mut wire).unwrap();
-        assert!(wire.len() <= 64);
-        assert_eq!(decode(&wire), Ok(Some((response, wire.len()))));
-    }
-
-    #[test]
-    fn ping_without_message_returns_simple_pong() {
-        for name in [b"PING", b"ping", b"pInG"] {
-            assert_eq!(run(&[name]), Frame::SimpleString("PONG".into()));
-        }
-    }
-
-    #[test]
-    fn ping_with_message_preserves_bulk_type_and_bytes() {
-        for message in [b"hello".as_slice(), b"", b"\xff\0\r\n"] {
-            assert_eq!(run(&[b"PING", message]), bulk(message));
-        }
-    }
-
-    #[test]
-    fn ping_rejects_extra_arguments() {
-        assert_error(
-            run(&[b"ping", b"a", b"b"]),
-            "ERR wrong number of arguments for 'ping' command",
-        );
-    }
-
-    #[test]
-    fn echo_accepts_mixed_case_and_empty_messages() {
-        assert_eq!(run(&[b"eChO", b"hello"]), bulk(b"hello"));
-        assert_eq!(run(&[b"echo", b""]), bulk(b""));
-    }
-
-    #[test]
-    fn echo_preserves_every_byte_and_embedded_crlf() {
-        let mut bytes: Vec<u8> = (0..=255).collect();
-        bytes.extend_from_slice(b"\r\n\0\xff");
-        assert_eq!(run(&[b"ECHO", &bytes]), bulk(&bytes));
-    }
-
-    #[test]
-    fn replies_reuse_the_owned_message_allocation() {
-        for name in [b"PING", b"ECHO"] {
-            let message = vec![42; 8192];
-            let address = message.as_ptr();
-            let request = Frame::Array(vec![bulk(name), Frame::BulkString(message)]);
-            let Frame::BulkString(reply) = execute(request) else {
-                panic!("expected a bulk reply");
-            };
-            assert_eq!(reply.as_ptr(), address);
-        }
-    }
-
-    #[test]
-    fn echo_requires_exactly_one_argument() {
-        let error = "ERR wrong number of arguments for 'echo' command";
-        assert_error(run(&[b"ECHO"]), error);
-        assert_error(run(&[b"ECHO", b"a", b"b"]), error);
-    }
-
-    #[test]
-    fn unknown_or_binary_names_cannot_inject_or_expand_error_replies() {
-        for name in [
-            b"UNKNOWN".as_slice(),
-            b"",
-            b"PING\0",
-            b"\xff\r\n+OK",
-            &[b'x'; 8192],
-        ] {
-            assert_error(run(&[name]), "ERR unknown command");
-        }
-    }
-
-    #[test]
-    fn rejects_non_array_requests() {
-        for frame in [
-            Frame::NullArray,
-            Frame::NullBulkString,
-            Frame::Integer(1),
-            Frame::SimpleString("PING".into()),
-            Frame::Error("oops".into()),
-            bulk(b"PING"),
-        ] {
-            assert_error(execute(frame), "ERR expected a command array");
-        }
-    }
-
-    #[test]
-    fn requires_a_bulk_command_name() {
-        for items in [
-            vec![],
-            vec![Frame::NullBulkString],
-            vec![Frame::SimpleString("PING".into())],
-        ] {
-            assert_error(
-                execute(Frame::Array(items)),
-                "ERR expected a bulk string command name",
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_non_bulk_arguments() {
-        for arg in [
-            Frame::Integer(42),
-            Frame::NullBulkString,
-            Frame::NullArray,
-            Frame::Array(vec![]),
-            Frame::SimpleString("text".into()),
-            Frame::Error("bad".into()),
-        ] {
-            let request = Frame::Array(vec![bulk(b"ECHO"), arg]);
-            assert_error(execute(request), "ERR arguments must be bulk strings");
-        }
-    }
+fn wrong_arity(command: &'static str) -> Frame {
+    Frame::Error(format!(
+        "ERR wrong number of arguments for '{command}' command"
+    ))
 }
+
+fn invalid_argument() -> Frame {
+    Frame::Error("ERR arguments must be bulk strings".into())
+}
+
+#[cfg(test)]
+mod tests;

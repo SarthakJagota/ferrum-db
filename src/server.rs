@@ -3,6 +3,7 @@ use std::net::{TcpListener, TcpStream};
 
 use crate::command;
 use crate::protocol::{Frame, IncrementalDecoder, encode};
+use crate::storage::Store;
 
 /// Bind the listener and preserve the OS error kind for callers.
 pub fn bind(address: &str) -> io::Result<TcpListener> {
@@ -12,6 +13,8 @@ pub fn bind(address: &str) -> io::Result<TcpListener> {
 
 /// Serve one connection at a time until the listener fails or the input ends.
 pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Result<()> {
+    // One database per server invocation, shared by successive connections.
+    let mut store = Store::new();
     for connection in incoming {
         let mut stream = match connection {
             Ok(stream) => stream,
@@ -24,14 +27,14 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
             },
         };
 
-        if let Err(error) = handle_connection(&mut stream) {
+        if let Err(error) = handle_connection(&mut stream, &mut store) {
             eprintln!("Client error: {error}");
         }
     }
     Ok(())
 }
 
-fn handle_connection(stream: &mut TcpStream) -> io::Result<()> {
+fn handle_connection(stream: &mut TcpStream, store: &mut Store) -> io::Result<()> {
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut output = Vec::new();
@@ -73,7 +76,9 @@ fn handle_connection(stream: &mut TcpStream) -> io::Result<()> {
             }
             remaining = &remaining[used..];
             if let Some(request) = request {
-                reply(stream, &mut output, command::execute(request))?;
+                // A write failure ends this connection but cannot undo a completed command.
+                let response = command::execute(request, store);
+                reply(stream, &mut output, response)?;
             }
         }
     }
