@@ -48,7 +48,10 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 
+mod stats;
 mod strings;
+use stats::Accounting;
+pub use stats::StorageStats;
 pub use strings::StorageError;
 
 /// A database value. Strings hold arbitrary bytes, including invalid UTF-8.
@@ -66,6 +69,29 @@ struct Entry {
 #[derive(Default)]
 pub struct Store {
     entries: HashMap<Vec<u8>, Entry>,
+    accounting: Accounting,
+}
+
+// Commit a single pair through an already located slot. The caller records
+// the peak once, when the whole public operation has completed.
+fn write_entry(
+    slot: MapEntry<'_, Vec<u8>, Entry>,
+    value: Value,
+    accounting: &mut Accounting,
+) -> Option<Value> {
+    match slot {
+        MapEntry::Vacant(slot) => {
+            let stored = slot.insert_entry(Entry { value });
+            accounting.inserted(stored.key(), &stored.get().value);
+            None
+        }
+        MapEntry::Occupied(mut slot) => {
+            // Only the value changes. An equal incoming key may have more spare bytes.
+            let old = slot.insert(Entry { value });
+            accounting.replaced(&old.value, &slot.get().value);
+            Some(old.value)
+        }
+    }
 }
 
 impl Store {
@@ -76,26 +102,32 @@ impl Store {
 
     /// Insert a value, returning the previous value if the key was present.
     pub fn set(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
-        self.entries
-            .insert(key, Entry { value })
-            .map(|entry| entry.value)
+        let old = write_entry(self.entries.entry(key), value, &mut self.accounting);
+        self.accounting.observe_peak();
+        old
     }
 
     /// Insert only when absent. Returns true if the key was created.
     pub fn set_if_absent(&mut self, key: Vec<u8>, value: Value) -> bool {
-        let MapEntry::Vacant(slot) = self.entries.entry(key) else {
+        let slot = self.entries.entry(key);
+        if matches!(slot, MapEntry::Occupied(_)) {
+            self.accounting.rejected();
             return false;
-        };
-        slot.insert(Entry { value });
+        }
+        write_entry(slot, value, &mut self.accounting);
+        self.accounting.observe_peak();
         true
     }
 
     /// Replace only when present. Returns true even for an identical replacement.
     pub fn set_if_present(&mut self, key: Vec<u8>, value: Value) -> bool {
         let Some(entry) = self.entries.get_mut(key.as_slice()) else {
+            self.accounting.rejected();
             return false;
         };
+        self.accounting.replaced(&entry.value, &value);
         entry.value = value;
+        self.accounting.observe_peak();
         true
     }
 
@@ -107,8 +139,9 @@ impl Store {
     /// Apply complete pairs in order under one exclusive borrow. Last write wins.
     pub fn mset(&mut self, pairs: Vec<(Vec<u8>, Value)>) {
         for (key, value) in pairs {
-            self.set(key, value);
+            write_entry(self.entries.entry(key), value, &mut self.accounting);
         }
+        self.accounting.observe_peak();
     }
 
     /// Delete each present key once, even if it is requested repeatedly.
@@ -128,7 +161,9 @@ impl Store {
 
     /// Remove a key and transfer its value to the caller.
     pub fn delete(&mut self, key: &[u8]) -> Option<Value> {
-        self.entries.remove(key).map(|entry| entry.value)
+        let (stored_key, entry) = self.entries.remove_entry(key)?;
+        self.accounting.deleted(&stored_key, &entry.value);
+        Some(entry.value)
     }
 
     /// Check whether this exact byte sequence is a key.
@@ -148,7 +183,9 @@ impl Store {
 
     /// Drop all entries while retaining the map's allocation for reuse.
     pub fn clear(&mut self) {
+        let count = self.entries.len();
         self.entries.clear();
+        self.accounting.cleared(count);
     }
 }
 

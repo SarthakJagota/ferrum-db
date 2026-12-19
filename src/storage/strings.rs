@@ -1,6 +1,7 @@
 use std::fmt;
 
-use super::{Entry, MapEntry, Store, Value};
+use super::stats::Bytes;
+use super::{MapEntry, Store, Value, write_entry};
 
 /// A rejected storage operation leaves the logical contents unchanged.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,37 +54,45 @@ impl Store {
     ) -> Result<i64, StorageError> {
         let slot = self.entries.entry(key);
         let current = match &slot {
-            MapEntry::Vacant(_) => 0,
+            MapEntry::Vacant(_) => Ok(0),
             MapEntry::Occupied(entry) => {
                 let Value::String(bytes) = &entry.get().value;
-                parse_integer(bytes)?
+                parse_integer(bytes)
             }
         };
         // Commit only after both checks, including for a previously absent key.
-        let result = calculate(current).ok_or(StorageError::IntegerOverflow)?;
-        slot.insert_entry(Entry {
-            value: Value::String(result.to_string().into_bytes()),
-        });
+        let result = current
+            .and_then(|n| calculate(n).ok_or(StorageError::IntegerOverflow))
+            .inspect_err(|_| self.accounting.failed())?;
+        write_entry(
+            slot,
+            Value::String(result.to_string().into_bytes()),
+            &mut self.accounting,
+        );
+        self.accounting.observe_peak();
         Ok(result)
     }
 
     /// Append arbitrary bytes. A missing key takes ownership of the suffix.
     pub fn append(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
-        match self.entries.entry(key) {
-            MapEntry::Vacant(slot) => {
+        let len = match self.entries.entry(key) {
+            slot @ MapEntry::Vacant(_) => {
                 let len = suffix.len();
-                slot.insert(Entry {
-                    value: Value::String(suffix),
-                });
-                Ok(len)
+                write_entry(slot, Value::String(suffix), &mut self.accounting);
+                len
             }
             MapEntry::Occupied(mut slot) => {
                 let Value::String(bytes) = &mut slot.get_mut().value;
-                let len = appended_length(bytes.len(), suffix.len())?;
+                let len = appended_length(bytes.len(), suffix.len())
+                    .inspect_err(|_| self.accounting.failed())?;
+                let before = Bytes::of(bytes);
                 bytes.extend_from_slice(&suffix);
-                Ok(len)
+                self.accounting.changed(before, Bytes::of(bytes));
+                len
             }
-        }
+        };
+        self.accounting.observe_peak();
+        Ok(len)
     }
 
     /// Return the byte length, or zero for a missing key.

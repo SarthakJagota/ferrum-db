@@ -1,0 +1,160 @@
+//! Per-store measurements. Only buffers currently owned by the map contribute.
+
+use super::{Store, Value};
+
+#[cfg(test)]
+mod tests;
+
+/// A detached, constant-time snapshot. Counts and capacities exclude map
+/// bookkeeping, allocator overhead and buffers owned by the caller.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StorageStats {
+    /// Distinct keys (the current number of map entries).
+    pub key_count: usize,
+    /// Sum of stored key lengths in bytes.
+    pub key_bytes: usize,
+    /// Sum of stored payload lengths in bytes.
+    pub value_bytes: usize,
+    /// Sum of capacities of the retained key vectors, in bytes.
+    pub key_capacity_bytes: usize,
+    /// Sum of capacities of the retained payload vectors, in bytes.
+    pub value_capacity_bytes: usize,
+    /// Largest logical dataset at the end of any public operation.
+    pub peak_dataset_bytes: usize,
+    /// Current map capacity in entries, not bytes.
+    pub map_capacity: usize,
+    /// Applied key writes, including identical writes and empty appends.
+    pub successful_writes: u64,
+    /// Removed keys, including those removed by clear.
+    pub successful_deletions: u64,
+    /// Conditional writes that did not satisfy their precondition.
+    pub rejected_conditional_writes: u64,
+    /// Mutations that returned a storage error.
+    pub failed_mutations: u64,
+}
+
+impl StorageStats {
+    /// Logical key and payload bytes.
+    pub fn dataset_bytes(&self) -> usize {
+        self.key_bytes + self.value_bytes
+    }
+
+    /// Combined byte capacity of all retained key and payload vectors.
+    pub fn buffer_capacity_bytes(&self) -> usize {
+        self.key_capacity_bytes + self.value_capacity_bytes
+    }
+
+    /// Unused space inside retained byte vectors.
+    pub fn spare_capacity_bytes(&self) -> usize {
+        self.buffer_capacity_bytes() - self.dataset_bytes()
+    }
+}
+
+impl Store {
+    /// Copy the measurements without visiting entries or borrowing payloads.
+    pub fn stats(&self) -> StorageStats {
+        let a = &self.accounting;
+        StorageStats {
+            key_count: self.entries.len(),
+            map_capacity: self.entries.capacity(),
+            key_bytes: a.keys.len,
+            value_bytes: a.values.len,
+            key_capacity_bytes: a.keys.capacity,
+            value_capacity_bytes: a.values.capacity,
+            peak_dataset_bytes: a.peak,
+            successful_writes: a.writes,
+            successful_deletions: a.deletions,
+            rejected_conditional_writes: a.rejected,
+            failed_mutations: a.failed,
+        }
+    }
+}
+
+// Each nonempty allocation occupies disjoint addressable bytes. For Vec<u8>
+// the live sums fit usize. Subtract old contributions before adding new ones.
+// Only the lifetime event counts can saturate.
+#[derive(Default)]
+pub(super) struct Accounting {
+    keys: Bytes,
+    values: Bytes,
+    peak: usize,
+    writes: u64,
+    deletions: u64,
+    rejected: u64,
+    failed: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Bytes {
+    len: usize,
+    capacity: usize,
+}
+
+impl Bytes {
+    pub(super) fn of(bytes: &Vec<u8>) -> Self {
+        Self {
+            len: bytes.len(),
+            capacity: bytes.capacity(),
+        }
+    }
+
+    fn add(&mut self, bytes: Self) {
+        self.len += bytes.len;
+        self.capacity += bytes.capacity;
+    }
+
+    fn remove(&mut self, bytes: Self) {
+        self.len -= bytes.len;
+        self.capacity -= bytes.capacity;
+    }
+}
+
+impl Value {
+    fn usage(&self) -> Bytes {
+        match self {
+            Self::String(bytes) => Bytes::of(bytes),
+        }
+    }
+}
+
+impl Accounting {
+    pub(super) fn inserted(&mut self, key: &Vec<u8>, value: &Value) {
+        self.keys.add(Bytes::of(key));
+        self.changed(Bytes::default(), value.usage());
+    }
+
+    pub(super) fn replaced(&mut self, old: &Value, new: &Value) {
+        self.changed(old.usage(), new.usage());
+    }
+
+    pub(super) fn changed(&mut self, old: Bytes, new: Bytes) {
+        self.values.remove(old);
+        self.values.add(new);
+        self.writes = self.writes.saturating_add(1);
+    }
+
+    // Separate from per-key updates so mset observes only its final state.
+    pub(super) fn observe_peak(&mut self) {
+        self.peak = self.peak.max(self.keys.len + self.values.len);
+    }
+
+    pub(super) fn deleted(&mut self, key: &Vec<u8>, value: &Value) {
+        self.keys.remove(Bytes::of(key));
+        self.values.remove(value.usage());
+        self.deletions = self.deletions.saturating_add(1);
+    }
+
+    pub(super) fn cleared(&mut self, count: usize) {
+        self.keys = Bytes::default();
+        self.values = Bytes::default();
+        self.deletions = self.deletions.saturating_add(count as u64);
+    }
+
+    pub(super) fn rejected(&mut self) {
+        self.rejected = self.rejected.saturating_add(1);
+    }
+
+    pub(super) fn failed(&mut self) {
+        self.failed = self.failed.saturating_add(1);
+    }
+}
