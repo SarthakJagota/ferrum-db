@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 4A** adds an independent in-memory storage library for binary keys and string values. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
+**Phase 4B** extends the standalone storage library with conditional writes, multi-key operations, signed counters and binary strings. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
 
 ## Supported commands
 
@@ -37,6 +37,7 @@ A valid frame with an unknown command, wrong arity or invalid argument types get
 - [ ] Concurrent client connections with Tokio
 - [ ] Redis CLI compatibility
 - [x] Standalone in-memory storage with binary keys and string values
+- [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [ ] Connect storage to commands and add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -70,6 +71,47 @@ fn main() {
 `set` takes ownership of the key and value. A new key returns `None`. Replacing a value returns the old one without increasing `len()`. `get` borrows a value from the store. `delete` transfers the removed value to the caller. A missing key returns `None` even when other keys hold empty strings. `contains_key` checks membership, `is_empty` checks for zero keys and `clear` drops all entries while retaining map capacity.
 
 Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. The store has no configured memory limit, expiration, eviction or persistence. `SET`, `GET` and `DEL` are unavailable over TCP.
+
+### Extended storage operations
+
+These methods are available through `ferrumdb::storage::Store`. Only PING and ECHO work over TCP. The Redis links describe the command semantics that guide the library.
+
+| Methods | Behavior |
+| --- | --- |
+| `set_if_absent`, `set_if_present` | [SET NX and XX](https://redis.io/docs/latest/commands/set/) return whether the write was applied. Failed conditions preserve the key's state. |
+| `mget`, `mset` | [MGET](https://redis.io/docs/latest/commands/mget/) returns borrowed values in request order with duplicates and `None` for misses. [MSET](https://redis.io/docs/latest/commands/mset/) consumes complete pairs in order. The final pair for a key wins. |
+| `exists`, `delete_many` | [EXISTS](https://redis.io/docs/latest/commands/exists/) counts every occurrence of a present key. [DEL](https://redis.io/docs/latest/commands/del/) counts each removed key once. |
+| `incr`, `decr`, `incr_by`, `decr_by` | [Signed counters](https://redis.io/docs/latest/commands/incr/) start at zero if missing. Checked arithmetic returns the result and stores its decimal bytes. |
+| `append`, `strlen` | [APPEND](https://redis.io/docs/latest/commands/append/) adds arbitrary bytes and returns the new length. [STRLEN](https://redis.io/docs/latest/commands/strlen/) counts bytes, with zero for missing and empty strings. |
+
+Integers must be `0` or decimal ASCII digits starting with 1–9, optionally preceded by a minus sign, within `i64` range. The store rejects `+1`, `01`, `-0`, whitespace and binary junk. `InvalidInteger`, `IntegerOverflow` and `LengthOverflow` leave logical contents unchanged. See [ownership, costs and operation guarantees](docs/architecture.md#phase-4b-extended-storage).
+
+```rust
+use ferrumdb::storage::{StorageError, Store, Value};
+
+fn main() -> Result<(), StorageError> {
+    let mut store = Store::new();
+    let key = b"n".to_vec();
+    assert!(store.set_if_absent(key.clone(), Value::String(b"7".to_vec())));
+    assert!(store.set_if_present(key.clone(), Value::String(b"8".to_vec())));
+    assert_eq!(store.incr(key.clone())?, 9);
+    assert_eq!(store.decr(key.clone())?, 8);
+    assert_eq!(store.incr_by(key.clone(), -2)?, 6);
+    assert_eq!(store.decr_by(key.clone(), 6)?, 0);
+
+    store.mset(vec![(b"x".to_vec(), Value::String(Vec::new()))]);
+    assert_eq!(store.append(b"x".to_vec(), vec![0, 255])?, 2);
+    assert_eq!(store.strlen(b"x"), 2);
+    let keys: &[&[u8]] = &[b"n", b"x", b"missing", b"n"];
+    let replies = store.mget(keys);
+    assert_eq!(replies[0], Some(&Value::String(b"0".to_vec())));
+    assert_eq!(replies[2], None);
+    assert_eq!(replies[3], replies[0]);
+    assert_eq!(store.exists(keys), 3);
+    assert_eq!(store.delete_many(keys), 2);
+    Ok(())
+}
+```
 
 ## Encode a RESP2 frame
 
@@ -218,9 +260,24 @@ Run `cargo test --lib command::tests` to check dispatch without sockets or `carg
 
 ### Storage tests
 
-Run `cargo test --test storage --test storage_properties` for public API tests and six properties. `cargo test --doc` runs the storage example. One property compares operation sequences against a vector with linear lookup after every step. Each property uses 256 cases with seed `314159` by default.
+`cargo test --test storage --test storage_operations --test storage_properties` runs deterministic API tests and 12 properties. Run `cargo test --doc` for both storage examples. Each property uses 256 cases with seed `314159` by default. To isolate the linear reference model, run `cargo test --test storage_properties operations_match_linear_model -- --exact`.
 
-For 2,000 cases per property, follow the [extended test commands](#generated-protocol-tests) below with `storage_properties` in place of `resp2_properties`. To isolate the reference model, run `cargo test --test storage_properties operations_match_linear_model -- --exact`. Preserve useful failure seeds in `tests/storage_properties.proptest-regressions`.
+For 2,000 cases per property, use a second seed. Keep useful failure seeds in `tests/storage_properties.proptest-regressions`.
+
+**Git Bash**
+
+```bash
+PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test storage_properties
+```
+
+**PowerShell**
+
+```powershell
+$env:PROPTEST_RNG_SEED = '271828'
+$env:PROPTEST_CASES = '2000'
+cargo test --release --test storage_properties
+Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
+```
 
 ### Generated protocol tests
 

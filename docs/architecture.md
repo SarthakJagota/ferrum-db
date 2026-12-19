@@ -1,5 +1,47 @@
 # FerrumDB architecture
 
+## Phase 4B extended storage
+
+The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. Only PING and ECHO are available through TCP. The [library examples](../README.md#extended-storage-operations) run without a server.
+
+### Conditions and batches
+
+- `set_if_absent(key, value)` uses a vacant map entry. `set_if_present(key, value)` uses a single mutable lookup. These [SET NX and XX](https://redis.io/docs/latest/commands/set/) conditions return a Boolean, including true when a permitted write stores equal bytes. Both consume the owned inputs. Failed conditions drop the candidates and leave the old state intact.
+- `mget(&keys)` returns `Vec<Option<&Value>>`. Each position corresponds to one requested key, including repeated keys and missing values. The references borrow the store and outlive temporary lookup slices if needed.
+- `mset(pairs)` consumes a vector of complete owned pairs. Writes follow input order, so a later pair replaces an earlier value for the same key. A future command layer must validate all arguments before making this call. The storage method has no remaining recoverable validation step.
+- With `a` and `b` present, `exists` on `[a, a, missing, b]` returns 3. `delete_many` on that list returns 2 because the second removal of `a` misses. Both take borrowed keys. Empty batches produce empty results, zero counts or no changes.
+
+See the Redis references for [MGET](https://redis.io/docs/latest/commands/mget/), [MSET](https://redis.io/docs/latest/commands/mset/), [EXISTS](https://redis.io/docs/latest/commands/exists/) and [DEL](https://redis.io/docs/latest/commands/del/). Empty batches are an internal library convenience.
+
+### Arithmetic and append
+
+`incr` and `decr` delegate to `incr_by` and `decr_by` with one. The helper looks up the entry once, treating absence as zero without creating a placeholder. It accepts exactly `0` or an optional minus followed by a nonzero digit and zero or more ASCII digits, within the signed 64-bit range. A canonical value needs at most 20 bytes. This grammar rejects plus signs, leading zeros, negative zero, whitespace, embedded NUL, fractions, non-ASCII digits and invalid UTF-8. RESP2 integer headers have a different grammar and keep their own parser.
+
+Invalid or out-of-range stored bytes produce `InvalidInteger`. A valid starting integer whose result is out of range produces `IntegerOverflow`. The helper checks addition or subtraction before writing canonical decimal bytes. Subtraction uses `checked_sub` directly. Subtracting `i64::MIN` from itself yields zero. Subtracting it from a missing key overflows and leaves that key absent. See [INCR](https://redis.io/docs/latest/commands/incr/), [DECR](https://redis.io/docs/latest/commands/decr/), [INCRBY](https://redis.io/docs/latest/commands/incrby/) and [DECRBY](https://redis.io/docs/latest/commands/decrby/).
+
+`append` moves the incoming vector into a missing key, even for zero bytes. For a present key it checks the length sum and Rust's `isize::MAX` byte allocation bound before extending the existing vector. An unrepresentable result returns `LengthOverflow`. No RESP2 bulk limit applies. `strlen` reads the byte count without copying. Missing and empty strings both return zero. Use `contains_key` to distinguish them. See [APPEND](https://redis.io/docs/latest/commands/append/) and [STRLEN](https://redis.io/docs/latest/commands/strlen/).
+
+### Operation guarantees
+
+Each mutating call holds one exclusive `&mut Store` for the entire operation. Other safe callers cannot observe intermediate pairs or interleave a write between a condition and its update. Every returned storage error leaves keys and values unchanged. Errors use fixed messages without client bytes. Internal capacity can change independently of logical state.
+
+A future concurrent server must synchronize access across the complete command, including any additional reads and writes. Exclusive borrowing alone supplies no scheduling or cross-thread synchronization. There is no allocation-failure rollback, crash recovery or durable transaction. Future memory limits should check projected growth, spare capacity and temporary allocation costs before committing an append. The current library has no configurable memory policy.
+
+### Cost of extended operations
+
+K is the key byte length, B the number of batch positions, H the sum of their key lengths including duplicates, A the appended byte count and L the previous payload length. Expected costs assume ordinary collision rates. Insertions include amortized table growth for comparable key lengths. See [base lookup costs](#lookup-and-cost) for rehashing and resizing. Inputs are already owned or borrowed by the caller.
+
+| Methods | Expected work | Allocation and ownership |
+| --- | --- | --- |
+| `set_if_absent`, `set_if_present` | O(K + 1) | Move accepted values. Release rejected inputs or replaced values. New keys may grow the table. |
+| `mget` | O(B + H) | One O(B) result vector of optional borrows, no payload clones. |
+| `mset` | Amortized O(B + H) | Consumes the pair vector. Moves payloads, drops old entries and may grow the table. |
+| `delete_many` | O(B + H) plus deallocation | Drops removed keys and values. No deduplication set. |
+| `exists` | O(B + H) | Returns a count with constant extra space. |
+| `incr`, `decr`, `incr_by`, `decr_by` | O(K + 1) with at most 20 input and output bytes | A successful result owns the decimal formatting buffer. Repeated updates could reuse that buffer if future measurements justify it. |
+| `append` | Missing O(K + 1), present amortized O(K + A + 1) | Reuses spare capacity. A growth step can copy L previous bytes in addition to A incoming bytes. |
+| `strlen` | O(K + 1) | Reads the vector length without scanning the payload. |
+
 ## Phase 4A in-memory storage
 
 `src/storage.rs` exposes `Store` and `Value` as a standalone library. The TCP server still handles only PING and ECHO. Storage has no dependency on sockets, commands or RESP2. A database value can outlive its request, and protocol types such as an error reply have no place in stored data.
@@ -43,9 +85,9 @@ There is no store-level size limit, persistence or synchronization. Protocol lim
 
 ### Storage verification
 
-The unit test checks buffer ownership and borrowed reads. Integration tests exercise the public API, including growth to 10,000 keys and replacement of 1 MiB values. Six generated properties exercise byte round trips, replacement, deletion, independent keys, clearing and mixed operations.
+Unit tests check buffer ownership, reuse and length bounds without huge allocations. Public API tests exercise the original store, the extended operations, growth to 10,000 keys, integer boundaries and large binary payloads.
 
-The sequence test generates 1–48 operations over four reusable key slots. It draws keys of 0–32 bytes and payloads of 0–256 bytes. A vector of key-value pairs uses linear search and compares actual key bytes, so duplicate slots can refer to one key. After each set, get, delete, membership check or clear, the test compares results, count, emptiness, membership and values across the pool. [Run or replay the tests](../README.md#storage-tests) with a fixed seed. These bounded checks sample possible histories and cannot prove correctness for all inputs.
+Twelve properties include mixed histories of 1–48 operations over four reusable binary key slots. Inputs have 0–32 key bytes and 0–256 payload bytes, with up to six pairs per write batch or eight keys per read, deletion or existence check. Appends can produce longer values. A linear vector model checks the return value, count, emptiness, membership and every candidate key after each operation, including failures. The model validates decimal text by parsing to `i128`, checking `i64` range and comparing the formatted bytes. It computes results in `i128` before checking the output range. [Run or replay the tests](../README.md#storage-tests) with a fixed seed. These bounded samples cannot establish correctness for every history.
 
 ## Phase 3E RESP2 over TCP
 
@@ -254,6 +296,8 @@ ferrumdb/
 │   │   └── encoder.rs
 │   ├── command.rs
 │   ├── storage.rs
+│   ├── storage/
+│   │   └── strings.rs
 │   ├── persistence/
 │   └── replication/
 ├── tests/
@@ -263,6 +307,7 @@ ferrumdb/
 │   ├── resp2_properties.rs
 │   ├── startup.rs
 │   ├── storage.rs
+│   ├── storage_operations.rs
 │   ├── storage_properties.rs
 │   └── tcp_server.rs
 ├── benches/
