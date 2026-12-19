@@ -2,21 +2,28 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 4D** establishes a [performance baseline](docs/benchmarks.md) for the standalone storage library. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
+**Phase 5A** connects the in-memory store to six RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## Supported commands
 
-Send a nonempty RESP2 array of bulk strings. The first element names the command, matched without regard to ASCII case. Message bytes can include NUL, CRLF or invalid UTF-8.
+Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. Keys are byte-for-byte case-sensitive. Keys, values and messages can be empty or contain arbitrary bytes, including NUL, CRLF and invalid UTF-8. The examples below show logical commands and escaped wire replies, starting with an empty database.
 
 | Command | Example | Exact reply |
 | --- | --- | --- |
 | [PING](https://redis.io/docs/latest/commands/ping/) | `PING` | `+PONG\r\n` |
 | PING with one message | `PING hello` | `$5\r\nhello\r\n` |
 | [ECHO](https://redis.io/docs/latest/commands/echo/) | `ECHO hello` | `$5\r\nhello\r\n` |
+| [SET](https://redis.io/docs/latest/commands/set/) inserts or replaces | `SET user Sarthak` | `+OK\r\n` |
+| [GET](https://redis.io/docs/latest/commands/get/) reads the stored bytes | `GET user` | `$7\r\nSarthak\r\n` |
+| [EXISTS](https://redis.io/docs/latest/commands/exists/) counts each present occurrence | `EXISTS user user missing` | `:2\r\n` |
+| [DEL](https://redis.io/docs/latest/commands/del/) counts actual removals | `DEL user user missing` | `:1\r\n` |
+| GET after deletion | `GET user` | `$-1\r\n` |
 
-TCP can split a request across reads or deliver several in one read. The server retains partial frames and writes each complete request's reply in order. Clients can pipeline requests by sending several before reading any replies.
+An existing empty value produces `$0\r\n\r\n`. DEL and EXISTS require at least one key and ignore missing keys. Only plain `SET key value` is supported. Extra arguments, including NX and XX, fail before mutation.
 
-A valid frame with an unknown command, wrong arity or invalid argument types gets a single `-ERR` reply. The connection stays open. Malformed framing, decoder limit violations and truncated requests end the connection after a best-effort error reply. Inline text commands and RESP3 are unsupported.
+The final five rows can be sent together as a pipeline. FerrumDB executes complete requests in order and writes each reply before processing the next frame. Every connection has its own incremental decoder and buffers. The dispatcher borrows the same store across connections. SET moves key and value buffers into the storage API. GET copies a stored payload once for the owned reply before encoding. SET and DEL use the store's incremental accounting. Reads, PING, ECHO and rejected commands leave the counters unchanged.
+
+A valid frame with a command error gets one bounded `-ERR` reply. The connection stays open. A malformed, oversized or truncated frame ends that connection after a best-effort error. An incomplete command never executes. A completed mutation can survive a failed reply write. See [ownership and failure boundaries](docs/architecture.md#phase-5a-core-database-commands).
 
 ## Objectives
 
@@ -40,7 +47,8 @@ A valid frame with an unknown command, wrong arity or invalid argument types get
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [x] Per-store memory and mutation statistics with constant-time snapshots
 - [x] Reproducible in-process storage benchmarks and a measured baseline
-- [ ] Connect storage to commands and add further Redis data structures
+- [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
+- [ ] Add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
@@ -72,11 +80,11 @@ fn main() {
 
 `set` takes ownership of the key and value. A new key returns `None`. Replacing a value returns the old one without increasing `len()`. `get` borrows a value from the store. `delete` transfers the removed value to the caller. A missing key returns `None` even when other keys hold empty strings. `contains_key` checks membership, `is_empty` checks for zero keys and `clear` drops all entries while retaining map capacity.
 
-Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. The store has no configured memory limit, expiration, eviction or persistence. `SET`, `GET` and `DEL` are unavailable over TCP.
+Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. The store has no configured memory limit, expiration, eviction or persistence.
 
 ### Extended storage operations
 
-These methods are available through `ferrumdb::storage::Store`. Only PING and ECHO work over TCP. The Redis links describe the command semantics that guide the library.
+These methods are available through `ferrumdb::storage::Store`. The [command table](#supported-commands) lists the subset available over TCP. The Redis links describe the command semantics that guide the library.
 
 | Methods | Behavior |
 | --- | --- |
@@ -277,23 +285,31 @@ Press Ctrl+C to stop the server. If the port is occupied, startup fails with the
 
 ## Try the server
 
-Keep `cargo run` open. In a second terminal, run the [Python 3 client](examples/resp2_client.py) with the standard library. On Windows, `py -3` can replace `python`.
+Keep `cargo run` open. In a second terminal, run the Python 3 demonstrations. Both use only the standard library. On Windows, `py -3` can replace `python`.
 
 ```sh
 python examples/resp2_client.py
+python examples/database_client.py
 ```
 
-The client checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
+The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
-If `redis-cli` is installed and supports `-2`, try these RESP2 commands.
+The [database client](examples/database_client.py) writes a name, reads it after reconnecting, and checks a pipeline with an overwrite, binary data, an empty value, duplicate keys and a rejected SET option. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
+
+If `redis-cli` is installed and supports `-2`, try these RESP2 commands against a fresh local FerrumDB process. Each invocation opens its own connection.
 
 ```sh
 redis-cli -2 -h 127.0.0.1 -p 6380 PING
 redis-cli -2 -h 127.0.0.1 -p 6380 PING hello
 redis-cli -2 -h 127.0.0.1 -p 6380 ECHO FerrumDB
+redis-cli -2 -h 127.0.0.1 -p 6380 SET demo:name Sarthak
+redis-cli -2 -h 127.0.0.1 -p 6380 GET demo:name
+redis-cli -2 -h 127.0.0.1 -p 6380 EXISTS demo:name demo:name
+redis-cli -2 -h 127.0.0.1 -p 6380 DEL demo:name demo:name
+redis-cli -2 -h 127.0.0.1 -p 6380 GET demo:name
 ```
 
-The expected values are `PONG`, `hello` and `FerrumDB`. Clients that require additional initialization commands may fail. The Python check exercises the wire protocol independently of CLI compatibility.
+Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply. These examples describe the supported commands. Independent Redis client interoperability remains unverified. Clients that require additional initialization commands may fail.
 
 ## Development checks
 
@@ -307,6 +323,19 @@ cargo test
 ```
 
 Run `cargo test --lib command::tests` to check dispatch without sockets or `cargo test --test tcp_server` for TCP exchanges. Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
+
+### Command properties
+
+`cargo test --test command_properties` checks fragmented pipelines against a four-slot model and verifies that invalid DEL arguments preserve every key. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
+
+```powershell
+$env:PROPTEST_RNG_SEED = '271828'
+$env:PROPTEST_CASES = '2000'
+cargo test --release --test command_properties
+Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
+```
+
+In Git Bash use `PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test command_properties`. Keep useful failure seeds in `tests/command_properties.proptest-regressions`.
 
 ### Storage tests
 
@@ -360,4 +389,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-An idle sender or slow reader can delay every queued client. Production sockets have no timeout. Each connection reuses a 4096-byte read buffer and one response buffer. The decoder materializes a complete request before dispatch. Message ownership moves into the reply before encoding. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for memory bounds and future storage integration.
+FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3 and SET options are unsupported.
+
+There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

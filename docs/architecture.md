@@ -1,5 +1,74 @@
 # FerrumDB architecture
 
+## Phase 5A core database commands
+
+The executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. The store lives until that invocation returns. Each accepted connection temporarily borrows it as `&mut Store`. A disconnect drops the socket, decoder and buffers. The next connection borrows the same store. Separate invocations own independent databases, and a restart begins empty.
+
+```mermaid
+flowchart TD
+    subgraph Server["One server instance"]
+        S["serve owns one Store"]
+        A["Accept next client"]
+        subgraph Client["Connection-local state"]
+            R["TCP read and 4096-byte buffer"]
+            D["Incremental RESP2 decoder"]
+            C["Validate request, identify command and check arity"]
+            E["Encode one owned response"]
+            W["Write entire reply"]
+            R --> D
+            D -->|Incomplete| R
+            D -->|Complete Frame| C
+            C -->|PING, ECHO or command error| E
+            E --> W
+            W -->|Unconsumed input| D
+            W -->|Need more input| R
+        end
+        S --> A
+        A --> R
+        C -->|Validated database command| T["Store API and incremental accounting"]
+        S -.->|Exclusive borrow| T
+        T -->|Owned reply| E
+        R -->|EOF or read error| X["End connection"]
+        D -->|Protocol error| F["Best-effort error reply"]
+        F --> X
+        W -->|Write failure| X
+        X --> A
+    end
+```
+
+### Execution and ownership
+
+`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Only the command name uses ASCII case folding. Arbitrary binary keys and values never pass through a text conversion. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
+
+| Request | Storage interaction | Response |
+| --- | --- | --- |
+| `PING`, `PING message`, `ECHO message` | No database access. A message moves into the reply. | Simple `PONG` or the original bulk string |
+| [SET](https://redis.io/docs/latest/commands/set/) `key value` | Move both vectors into `Store::set`. Overwrite drops the previous value and retains the existing equal key. | `+OK\r\n` |
+| [GET](https://redis.io/docs/latest/commands/get/) `key` | Borrow by key and clone the stored bytes once into the owned frame on a hit. | Bulk string, `$0\r\n\r\n` for empty or `$-1\r\n` for missing |
+| [DEL](https://redis.io/docs/latest/commands/del/) `key [key ...]` | `delete_many` removes each present key once. | Integer count of removals |
+| [EXISTS](https://redis.io/docs/latest/commands/exists/) `key [key ...]` | `exists` counts every present occurrence. | Integer count of hits |
+
+For DEL and EXISTS, the dispatcher builds a temporary vector of borrowed byte slices while validating the entire list. Both calls require at least one key. A malformed last argument prevents every deletion. The request owns the bytes until the store call finishes. Only slice descriptors are allocated. Counts use `i64::try_from` and are bounded on the wire by at most 65,535 arguments after the name.
+
+The borrow ends before encoding and socket I/O. A GET hit pays O(value length) for its owned response, then the encoder writes the payload into the reusable output buffer. At that point the stored value, response and encoded bytes can coexist. A future borrowed encoding path could avoid the intermediate clone if it finishes before blocking I/O. The [Phase 4D measurements](benchmarks.md) distinguish borrowed lookups from explicit copies. They exclude networking.
+
+Only SET and DEL change the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. Each SET records one successful write and updates byte totals and peak. DEL counts actual removals. GET, EXISTS, PING and ECHO preserve statistics. An unsupported option such as NX or XX fails during arity validation, so even the store's conditional rejection counter stays unchanged.
+
+### Ordering and failures
+
+A single write containing `SET user Sarthak`, `GET user`, `EXISTS user`, `DEL user`, `GET user` as five RESP2 arrays yields `+OK\r\n$7\r\nSarthak\r\n:1\r\n:1\r\n$-1\r\n`. Each complete command sees all previous successful mutations. The decoder continues with unconsumed bytes after the reply is written. A pipeline has no transaction or rollback semantics.
+
+A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed SET or DEL remains effective if the peer disconnects before receiving its reply.
+
+Only one client runs at a time. The server needs no global state or synchronization. Future concurrent handlers can keep their own decoders and limit shared database access to synchronous command execution. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction, enforced memory budget or SET option support.
+
+### Verification
+
+- `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
+- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares every key and logical byte count after each step. A second property inserts a non-bulk argument after valid DEL keys in a populated store.
+- `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race.
+- [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
+
 ## Phase 4D storage measurements
 
 The [storage benchmarks](benchmarks.md) exercise the public API from a separate Cargo benchmark target. The fixtures and reference `HashMap` live under `benches/`. Criterion is a development dependency. Production builds contain no benchmark hooks. The Python tools under `benchmarks/` summarize saved samples and render the portable CSV as an offline report.
@@ -55,11 +124,11 @@ Snapshots take O(1) time and space without allocation. Each individual mutation 
 
 On the tested x86-64 Windows build, `size_of` measured 72 bytes for accounting (five `usize` and four `u64` fields), 48 bytes for the map field, 120 bytes for `Store` and 88 bytes for a separate snapshot. These are inline sizes for this target. Logical bytes and buffer capacities exclude map buckets, allocator metadata, fragmentation, stack usage and process RSS.
 
-The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. The TCP server has no `INFO` or `MEMORY` command and still handles only PING and ECHO.
+The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. The TCP server has no `INFO` or `MEMORY` command.
 
 ## Phase 4B extended storage
 
-The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. Only PING and ECHO are available through TCP. The [library examples](../README.md#extended-storage-operations) run without a server.
+The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. The TCP dispatcher exposes a [subset of these methods](#phase-5a-core-database-commands). The [library examples](../README.md#extended-storage-operations) run without a server.
 
 ### Conditions and batches
 
@@ -101,7 +170,7 @@ K is the key byte length, B the number of batch positions, H the sum of their ke
 
 ## Phase 4A in-memory storage
 
-`src/storage.rs` exposes `Store` and `Value` as a standalone library. The TCP server still handles only PING and ECHO. Storage has no dependency on sockets, commands or RESP2. A database value can outlive its request, and protocol types such as an error reply have no place in stored data.
+`src/storage.rs` exposes `Store` and `Value` as a standalone library. Storage has no dependency on sockets, commands or RESP2. A database value can outlive its request, and protocol types such as an error reply have no place in stored data.
 
 ### Data model and ownership
 
@@ -138,7 +207,7 @@ These lookup estimates assume ordinary collision rates. A single operation can c
 
 Memory includes table capacity, bookkeeping, key and value descriptors, and each vector's allocated capacity including spare bytes. Old and new payloads may coexist during replacement. Dropping an owned byte vector releases its buffer to the allocator. [Removing entries or clearing the map](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.clear) does not imply that the table shrinks or that the operating system reclaims memory immediately. Dropping the store also releases its table.
 
-There is no store-level size limit, persistence or synchronization. Protocol limits apply only during decoding. A future command layer can borrow the store for a request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
+There is no store-level size limit, persistence or synchronization. Protocol limits apply only during decoding. The command layer borrows the store for each request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
 
 ### Storage verification
 
@@ -153,7 +222,7 @@ FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/referen
 ### Connection lifecycle
 
 1. `src/main.rs` prints the version banner. `--version` exits immediately. Otherwise the process binds the listener and prints the address only on success. A bind failure reports the address and OS error.
-2. `server::serve` accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
+2. `server::serve` creates the database and accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
 3. `handle_connection` creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
 4. Each successful feed advances the borrowed slice by exactly the consumed count. A zero or out-of-range count ends the connection defensively. A partial request stays in the decoder, even across a split CRLF or binary payload.
 5. For each completed frame, `command::execute` returns a reply. The server clears the output vector, encodes the reply and calls `write_all` before feeding any remaining suffix. Pipelined commands therefore receive replies in order with at most one reply pending. A partial second request never delays a complete first reply.
@@ -178,11 +247,11 @@ For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\
 | EOF during a frame | Attempt `-ERR truncated request\r\n` and close. |
 | Read, encoding or write failure | End this connection, log the local diagnostic and resume accepting. A disconnected peer may never receive an error response. |
 
-### Ownership, limits and future storage
+### Connection-local buffers and limits
 
 The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. The largest current encoded reply is a 16 MiB payload plus 13 framing bytes. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
 
-All state is local to a blocking connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts. When commands use storage, the server can own the store across connections and lend it to command execution. The read, framing and ordered write logic can stay the same.
+The database outlives each connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts.
 
 ### Verification
 
@@ -331,9 +400,9 @@ Validation adds a traversal but skips scanning bulk payloads. For a frame with N
 
 ## Future ownership and concurrency
 
-When Tokio is introduced, each connection task will own its socket and receive buffer. Async reads and writes will allow other tasks to progress while a client waits. The RESP2 decoder can borrow bytes while inspecting a frame. The store will own any keys and values that survive the request, so it can keep them after the connection buffer is reused or dropped.
+When Tokio is introduced, each connection task will own its socket and receive buffer. Async reads and writes will allow other tasks to progress while a client waits. The RESP2 decoder can borrow bytes while inspecting a frame. The store already owns the key and value buffers that survive a request.
 
-Start with one shared store when concurrent clients are introduced. A short, synchronous critical section can make one command's state changes atomic. Release the lock before awaiting socket or disk I/O so a slow connection cannot hold up other clients. Track mutation order when persistence or replication needs it. Consider sharding only if benchmarks identify the shared store as a bottleneck.
+Preserve one shared store when concurrent clients are introduced. A short, synchronous critical section can make one command's state changes atomic. Release the lock before awaiting socket or disk I/O so a slow connection cannot hold up other clients. Track mutation order when persistence or replication needs it. Consider sharding only if benchmarks identify the shared store as a bottleneck.
 
 ## Proposed directory structure
 
@@ -352,6 +421,7 @@ ferrumdb/
 │   │   ├── error.rs
 │   │   └── encoder.rs
 │   ├── command.rs
+│   ├── command/tests.rs
 │   ├── storage.rs
 │   ├── storage/
 │   │   ├── stats.rs
@@ -361,6 +431,7 @@ ferrumdb/
 │   ├── persistence/
 │   └── replication/
 ├── tests/
+│   ├── command_properties.rs
 │   ├── resp2_decoder.rs
 │   ├── resp2_incremental.rs
 │   ├── resp2_encoder.rs
