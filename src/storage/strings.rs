@@ -1,0 +1,146 @@
+use std::fmt;
+
+use super::{Entry, MapEntry, Store, Value};
+
+/// A rejected storage operation leaves the logical contents unchanged.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StorageError {
+    /// The stored bytes are not a canonical signed 64-bit integer.
+    InvalidInteger,
+    /// The arithmetic result falls outside the signed 64-bit range.
+    IntegerOverflow,
+    /// The combined byte length cannot be represented by a Rust byte vector.
+    LengthOverflow,
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidInteger => "stored value is not a canonical signed 64-bit integer",
+            Self::IntegerOverflow => "integer result is outside the signed 64-bit range",
+            Self::LengthOverflow => "appended string exceeds the maximum byte vector length",
+        })
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl Store {
+    /// Increment a decimal string by one, starting from zero if missing.
+    pub fn incr(&mut self, key: Vec<u8>) -> Result<i64, StorageError> {
+        self.incr_by(key, 1)
+    }
+
+    /// Decrement a decimal string by one, starting from zero if missing.
+    pub fn decr(&mut self, key: Vec<u8>) -> Result<i64, StorageError> {
+        self.decr_by(key, 1)
+    }
+
+    /// Add a signed amount to a decimal string, starting from zero if missing.
+    pub fn incr_by(&mut self, key: Vec<u8>, amount: i64) -> Result<i64, StorageError> {
+        self.update_integer(key, |n| n.checked_add(amount))
+    }
+
+    /// Subtract directly so even the minimum signed operand can be handled.
+    pub fn decr_by(&mut self, key: Vec<u8>, amount: i64) -> Result<i64, StorageError> {
+        self.update_integer(key, |n| n.checked_sub(amount))
+    }
+
+    fn update_integer(
+        &mut self,
+        key: Vec<u8>,
+        calculate: impl FnOnce(i64) -> Option<i64>,
+    ) -> Result<i64, StorageError> {
+        let slot = self.entries.entry(key);
+        let current = match &slot {
+            MapEntry::Vacant(_) => 0,
+            MapEntry::Occupied(entry) => {
+                let Value::String(bytes) = &entry.get().value;
+                parse_integer(bytes)?
+            }
+        };
+        // Commit only after both checks, including for a previously absent key.
+        let result = calculate(current).ok_or(StorageError::IntegerOverflow)?;
+        slot.insert_entry(Entry {
+            value: Value::String(result.to_string().into_bytes()),
+        });
+        Ok(result)
+    }
+
+    /// Append arbitrary bytes. A missing key takes ownership of the suffix.
+    pub fn append(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
+        match self.entries.entry(key) {
+            MapEntry::Vacant(slot) => {
+                let len = suffix.len();
+                slot.insert(Entry {
+                    value: Value::String(suffix),
+                });
+                Ok(len)
+            }
+            MapEntry::Occupied(mut slot) => {
+                let Value::String(bytes) = &mut slot.get_mut().value;
+                let len = appended_length(bytes.len(), suffix.len())?;
+                bytes.extend_from_slice(&suffix);
+                Ok(len)
+            }
+        }
+    }
+
+    /// Return the byte length, or zero for a missing key.
+    pub fn strlen(&self, key: &[u8]) -> usize {
+        match self.get(key) {
+            Some(Value::String(bytes)) => bytes.len(),
+            None => 0,
+        }
+    }
+}
+
+fn parse_integer(bytes: &[u8]) -> Result<i64, StorageError> {
+    // The longest representation is i64::MIN. Restrict the prefix before
+    // parsing because Rust also accepts a leading plus, leading zeros and -0.
+    if bytes.len() > 20 || !matches!(bytes, b"0" | [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..]) {
+        return Err(StorageError::InvalidInteger);
+    }
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or(StorageError::InvalidInteger)
+}
+
+fn appended_length(current: usize, additional: usize) -> Result<usize, StorageError> {
+    current
+        .checked_add(additional)
+        .filter(|&len| len <= isize::MAX as usize)
+        .ok_or(StorageError::LengthOverflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn length_check_handles_vector_and_usize_limits_without_allocating() {
+        let max = isize::MAX as usize;
+        assert_eq!(appended_length(max - 1, 1), Ok(max));
+        assert_eq!(appended_length(max, 1), Err(StorageError::LengthOverflow));
+        assert_eq!(
+            appended_length(usize::MAX, 1),
+            Err(StorageError::LengthOverflow)
+        );
+    }
+
+    #[test]
+    fn append_moves_a_new_payload_and_reuses_its_spare_capacity() {
+        let mut store = Store::new();
+        let mut bytes = Vec::with_capacity(16);
+        bytes.push(1);
+        let pointer = bytes.as_ptr();
+        assert_eq!(store.append(vec![], bytes), Ok(1));
+        assert_eq!(store.append(vec![], vec![2, 3]), Ok(3));
+        let Some(Value::String(data)) = store.get(b"") else {
+            panic!("missing appended value");
+        };
+        assert_eq!(data.as_ptr(), pointer);
+        assert_eq!(data, &[1, 2, 3]);
+    }
+}

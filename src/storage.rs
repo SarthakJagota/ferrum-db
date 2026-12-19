@@ -15,8 +15,41 @@
 //! assert_eq!(store.delete(key), Some(Value::String(Vec::new())));
 //! assert_eq!(store.get(key), None);
 //! ```
+//!
+//! ## Extended operations
+//!
+//! ```
+//! use ferrumdb::storage::{StorageError, Store, Value};
+//!
+//! fn main() -> Result<(), StorageError> {
+//!     let mut store = Store::new();
+//!     let key = b"n".to_vec();
+//!     assert!(store.set_if_absent(key.clone(), Value::String(b"7".to_vec())));
+//!     assert!(store.set_if_present(key.clone(), Value::String(b"8".to_vec())));
+//!     assert_eq!(store.incr(key.clone())?, 9);
+//!     assert_eq!(store.decr(key.clone())?, 8);
+//!     assert_eq!(store.incr_by(key.clone(), -2)?, 6);
+//!     assert_eq!(store.decr_by(key.clone(), 6)?, 0);
+//!
+//!     store.mset(vec![(b"x".to_vec(), Value::String(Vec::new()))]);
+//!     assert_eq!(store.append(b"x".to_vec(), vec![0, 255])?, 2);
+//!     assert_eq!(store.strlen(b"x"), 2);
+//!     let keys: &[&[u8]] = &[b"n", b"x", b"missing", b"n"];
+//!     let replies = store.mget(keys);
+//!     assert_eq!(replies[0], Some(&Value::String(b"0".to_vec())));
+//!     assert_eq!(replies[2], None);
+//!     assert_eq!(replies[3], replies[0]);
+//!     assert_eq!(store.exists(keys), 3);
+//!     assert_eq!(store.delete_many(keys), 2);
+//!     Ok(())
+//! }
+//! ```
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry as MapEntry;
+
+mod strings;
+pub use strings::StorageError;
 
 /// A database value. Strings hold arbitrary bytes, including invalid UTF-8.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +79,46 @@ impl Store {
         self.entries
             .insert(key, Entry { value })
             .map(|entry| entry.value)
+    }
+
+    /// Insert only when absent. Returns true if the key was created.
+    pub fn set_if_absent(&mut self, key: Vec<u8>, value: Value) -> bool {
+        let MapEntry::Vacant(slot) = self.entries.entry(key) else {
+            return false;
+        };
+        slot.insert(Entry { value });
+        true
+    }
+
+    /// Replace only when present. Returns true even for an identical replacement.
+    pub fn set_if_present(&mut self, key: Vec<u8>, value: Value) -> bool {
+        let Some(entry) = self.entries.get_mut(key.as_slice()) else {
+            return false;
+        };
+        entry.value = value;
+        true
+    }
+
+    /// Borrow one result per requested key, preserving order, misses and duplicates.
+    pub fn mget(&self, keys: &[&[u8]]) -> Vec<Option<&Value>> {
+        keys.iter().map(|key| self.get(key)).collect()
+    }
+
+    /// Apply complete pairs in order under one exclusive borrow. Last write wins.
+    pub fn mset(&mut self, pairs: Vec<(Vec<u8>, Value)>) {
+        for (key, value) in pairs {
+            self.set(key, value);
+        }
+    }
+
+    /// Delete each present key once, even if it is requested repeatedly.
+    pub fn delete_many(&mut self, keys: &[&[u8]]) -> usize {
+        keys.iter().filter(|key| self.delete(key).is_some()).count()
+    }
+
+    /// Count present key occurrences, including duplicates.
+    pub fn exists(&self, keys: &[&[u8]]) -> usize {
+        keys.iter().filter(|key| self.contains_key(key)).count()
     }
 
     /// Borrow the stored value without allocating a key or copying the payload.
