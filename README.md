@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 4B** extends the standalone storage library with conditional writes, multi-key operations, signed counters and binary strings. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
+**Phase 4C** adds incremental memory accounting and mutation statistics to the standalone storage library. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
 
 ## Supported commands
 
@@ -38,6 +38,7 @@ A valid frame with an unknown command, wrong arity or invalid argument types get
 - [ ] Redis CLI compatibility
 - [x] Standalone in-memory storage with binary keys and string values
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
+- [x] Per-store memory and mutation statistics with constant-time snapshots
 - [ ] Connect storage to commands and add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -112,6 +113,39 @@ fn main() -> Result<(), StorageError> {
     Ok(())
 }
 ```
+
+### Storage statistics
+
+Each `Store` maintains its own byte totals, logical peak and mutation counters. `Store::stats()` returns a detached `StorageStats` snapshot in O(1) time. It reads the map's current length and capacity without scanning entries, allocating memory or copying any payloads.
+
+```rust
+use ferrumdb::storage::{Store, StorageStats, Value};
+
+fn main() {
+    let mut store = Store::new();
+    store.set(b"key".to_vec(), Value::String(b"data".to_vec()));
+    let before: StorageStats = store.stats();
+    store.clear();
+    assert_eq!(before.dataset_bytes(), 7);
+    assert_eq!(store.stats().dataset_bytes(), 0);
+    assert_eq!(store.stats().peak_dataset_bytes, 7);
+    assert_eq!(store.stats().successful_deletions, 1);
+}
+```
+
+| Snapshot fields and methods | What they measure |
+| --- | --- |
+| `key_count`, `map_capacity` | Distinct keys and current map capacity, both in entries. |
+| `key_bytes`, `value_bytes`, `dataset_bytes()` | Stored key lengths, payload lengths and their sum in bytes. |
+| `key_capacity_bytes`, `value_capacity_bytes`, `buffer_capacity_bytes()` | Actual stored vector capacities and their sum in bytes. |
+| `spare_capacity_bytes()` | Combined buffer capacity minus logical bytes. |
+| `peak_dataset_bytes` | Largest logical size after a completed public operation, including only the final state of each `mset`. |
+| `successful_writes`, `successful_deletions` | Applied key writes and keys actually removed. Identical overwrites, empty appends and every `mset` pair count as writes. `clear` counts each removed key. |
+| `rejected_conditional_writes`, `failed_mutations` | Unmet NX/XX conditions and returned mutation errors, counted separately. |
+
+Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. Reads leave counters untouched. The four lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
+
+Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. There is no network-level `INFO` or `MEMORY` command. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
 
 ## Encode a RESP2 frame
 
@@ -260,6 +294,8 @@ Run `cargo test --lib command::tests` to check dispatch without sockets or `carg
 
 ### Storage tests
 
+Run `cargo test --test storage_stats` for public statistics checks and `cargo test --lib storage::stats::tests` for full-map comparisons, stress tests and two generated properties. The accounting properties use the same case counts and seeds as the other suites. Failure seeds are saved in `src/storage/stats/tests.proptest-regressions`.
+
 `cargo test --test storage --test storage_operations --test storage_properties` runs deterministic API tests and 12 properties. Run `cargo test --doc` for both storage examples. Each property uses 256 cases with seed `314159` by default. To isolate the linear reference model, run `cargo test --test storage_properties operations_match_linear_model -- --exact`.
 
 For 2,000 cases per property, use a second seed. Keep useful failure seeds in `tests/storage_properties.proptest-regressions`.
@@ -267,6 +303,7 @@ For 2,000 cases per property, use a second seed. Keep useful failure seeds in `t
 **Git Bash**
 
 ```bash
+PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --lib storage::stats::tests
 PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test storage_properties
 ```
 
@@ -275,6 +312,7 @@ PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test storage
 ```powershell
 $env:PROPTEST_RNG_SEED = '271828'
 $env:PROPTEST_CASES = '2000'
+cargo test --release --lib storage::stats::tests
 cargo test --release --test storage_properties
 Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
 ```

@@ -1,5 +1,58 @@
 # FerrumDB architecture
 
+## Phase 4C memory accounting
+
+Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public `Store::stats(&self) -> StorageStats` returns a detached copy of the measurements. A caller can retain that snapshot across later mutations without borrowing the map or changing the counters. See the [usage example](../README.md#storage-statistics) or run `cargo run --example storage_stats`.
+
+### Measured quantities
+
+| Field or method | Definition |
+| --- | --- |
+| `key_count` | Distinct entries from `HashMap::len()`. |
+| `map_capacity` | Current `HashMap::capacity()` in entries. The difference from `key_count` is spare entry capacity, with no byte conversion. |
+| `key_bytes`, `value_bytes` | Sums of lengths of stored key and payload vectors respectively, including zero-length buffers. |
+| `dataset_bytes()` | `key_bytes + value_bytes`. |
+| `peak_dataset_bytes` | Maximum logical dataset size observed after a public call since construction. Each batch contributes its final state only. |
+| `key_capacity_bytes`, `value_capacity_bytes` | Sums of actual `Vec<u8>::capacity()` values for retained keys and payloads respectively. |
+| `buffer_capacity_bytes()` | `key_capacity_bytes + value_capacity_bytes`. |
+| `spare_capacity_bytes()` | `buffer_capacity_bytes() - dataset_bytes()`, the unused space in the owned byte vectors. |
+| `successful_writes` | Applied key writes, including identical replacements, zero deltas, empty appends and duplicate pairs in `mset`. |
+| `successful_deletions` | Number of keys actually removed, including via `delete_many` and `clear`. |
+| `rejected_conditional_writes` | Number of NX and XX requests whose conditions failed. |
+| `failed_mutations` | Number of returned `StorageError` results, including invalid integers and arithmetic or append length overflow. |
+
+Byte totals use `usize`. Each live, nonzero-capacity byte vector owns a disjoint allocation within the address space. Their combined addressable byte count fits `usize`. Replacement subtracts the old contribution before adding the new one. Historical peak is a maximum of these exact totals. Each event counter instead uses saturating `u64` addition because cumulative activity can exceed the number of addressable bytes. A new store starts with zero history.
+
+### Update rules
+
+| Mutation | Incremental work |
+| --- | --- |
+| New key | `write_entry` inserts through a [vacant slot](https://doc.rust-lang.org/std/collections/hash_map/struct.VacantEntry.html#method.insert_entry) and reads the installed key and value. Add both lengths and capacities, then count one write. |
+| Overwrite | An [occupied slot](https://doc.rust-lang.org/std/collections/hash_map/struct.OccupiedEntry.html#method.insert) retains the original key. Replace only the value contribution. A discarded equal key can have a very different capacity. |
+| Conditional write | NX uses the vacant path. XX mutates the existing value via `get_mut`. A rejection counts once and leaves all retained byte totals and the peak unchanged. |
+| `mset` | Each pair takes the same per-key path. Sample the peak once after the loop. An intermediate oversized value later replaced in that batch cannot raise the historical peak. |
+| Counters | Validate syntax and compute the checked result before writing. Measure the formatted decimal vector, including its actual capacity. Wrappers delegate the write or failure count to one helper. |
+| `append` | Move a missing key's suffix into storage. For an existing key, check length, capture the old length and capacity, extend, then capture both again. No growth factor is assumed. |
+| `delete` and `delete_many` | [remove_entry](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.remove_entry) returns the exact stored key and payload. Subtract both and count one deletion per hit. Missing and already removed keys contribute nothing. |
+| `clear` | Capture the previous length, clear the map, reset the four live byte sums and add that length to deletions. Preserve peak and all prior events. Map capacity can remain allocated. |
+| Errors and reads | A returned error increments only failures. Reads, including `mget`, `exists` and `stats`, leave every counter unchanged. |
+
+A failed operation can still affect table capacity, so each snapshot queries the map directly. Returned old or removed values stop contributing as soon as ownership leaves the store, even when the caller retains them. The snapshot never counts transient input pairs or lookup buffers.
+
+### Invariants and verification
+
+Each side's length sum is at most its capacity sum. Combined spare space is nonnegative, peak is at least the current dataset, and map capacity covers the current key count. An empty store has zero logical bytes and zero retained vector capacity, even after a large clear.
+
+`src/storage/stats/tests.rs` is compiled only for tests. It independently scans the map and sums lengths and capacities after every generated action. A separate model holds optional payloads for four distinct binary keys, predicts conditional and arithmetic outcomes, and computes the peak from the completed logical state. Generated histories contain 1–64 operations. A second property varies capacities on repeated equal binary keys. Deterministic tests cover growth, deletion, reinsertion, large replacements and saturated event counters. See [test commands](../README.md#storage-tests).
+
+### Cost and boundaries
+
+Snapshots take O(1) time and space without allocation. Each individual mutation adds O(1) accounting work without another lookup, key clone or payload copy. Batch accounting scales with the number of supplied positions. Clearing resets the counters in O(1) beyond the map's own clearing and drop costs. There is no per-entry accounting field.
+
+On the tested x86-64 Windows build, `size_of` measured 72 bytes for accounting (five `usize` and four `u64` fields), 48 bytes for the map field, 120 bytes for `Store` and 88 bytes for a separate snapshot. These are inline sizes for this target. Logical bytes and buffer capacities exclude map buckets, allocator metadata, fragmentation, stack usage and process RSS.
+
+The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. The TCP server has no `INFO` or `MEMORY` command and still handles only PING and ECHO.
+
 ## Phase 4B extended storage
 
 The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. Only PING and ECHO are available through TCP. The [library examples](../README.md#extended-storage-operations) run without a server.
@@ -297,6 +350,9 @@ ferrumdb/
 │   ├── command.rs
 │   ├── storage.rs
 │   ├── storage/
+│   │   ├── stats.rs
+│   │   ├── stats/
+│   │   │   └── tests.rs
 │   │   └── strings.rs
 │   ├── persistence/
 │   └── replication/
@@ -309,6 +365,7 @@ ferrumdb/
 │   ├── storage.rs
 │   ├── storage_operations.rs
 │   ├── storage_properties.rs
+│   ├── storage_stats.rs
 │   └── tcp_server.rs
 ├── benches/
 ├── docs/
