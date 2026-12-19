@@ -1,5 +1,9 @@
 # FerrumDB architecture
 
+## Phase 4D storage measurements
+
+The [storage benchmarks](benchmarks.md) exercise the public API from a separate Cargo benchmark target. The fixtures and reference `HashMap` live under `benches/`. Criterion is a development dependency. Production builds contain no benchmark hooks. The Python tools under `benchmarks/` summarize saved samples and render the portable CSV as an offline report.
+
 ## Phase 4C memory accounting
 
 Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public `Store::stats(&self) -> StorageStats` returns a detached copy of the measurements. A caller can retain that snapshot across later mutations without borrowing the map or changing the counters. See the [usage example](../README.md#storage-statistics) or run `cargo run --example storage_stats`.
@@ -368,7 +372,14 @@ ferrumdb/
 │   ├── storage_stats.rs
 │   └── tcp_server.rs
 ├── benches/
+│   ├── common/mod.rs
+│   └── storage.rs
+├── benchmarks/
+│   ├── export.py
+│   ├── report.py
+│   └── results/storage_baseline.csv
 ├── docs/
+│   ├── benchmarks.md
 │   └── architecture.md
 ├── .gitignore
 ├── Cargo.lock
@@ -376,4 +387,4 @@ ferrumdb/
 └── README.md
 ```
 
-Keep `server.rs` as a single file until it needs submodules. Add other modules as their features arrive. Keep focused unit tests near their implementations and use `tests/` for checks that exercise the executable or multiple components. Add `benches/` when there is a workload to measure.
+Keep `server.rs` as a single file until it needs submodules. Add other modules as their features arrive. Keep focused unit tests near their implementations and use `tests/` for checks that exercise the executable or multiple components.

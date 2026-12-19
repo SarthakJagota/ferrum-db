@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 4C** adds incremental memory accounting and mutation statistics to the standalone storage library. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
+**Phase 4D** establishes a [performance baseline](docs/benchmarks.md) for the standalone storage library. The sequential RESP2 server on `127.0.0.1:6380` still supports only **PING** and **ECHO**. It does not yet use the store.
 
 ## Supported commands
 
@@ -39,6 +39,7 @@ A valid frame with an unknown command, wrong arity or invalid argument types get
 - [x] Standalone in-memory storage with binary keys and string values
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [x] Per-store memory and mutation statistics with constant-time snapshots
+- [x] Reproducible in-process storage benchmarks and a measured baseline
 - [ ] Connect storage to commands and add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -146,6 +147,21 @@ fn main() {
 Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. Reads leave counters untouched. The four lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
 
 Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. There is no network-level `INFO` or `MEMORY` command. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
+
+## Storage performance
+
+These are **single-threaded, in-process storage benchmarks** on a Core i5-12450H with 16 GiB RAM, Windows 11 and Rust 1.100.1. With one million 16-byte keys and 64-byte values, a borrowed GET hit averaged **332.52 ns** in shuffled order (95% confidence interval 308.88–354.31 ns) and **26.53 ns** for one repeated key. These measurements exclude networking and payload copying.
+
+See [methodology, workloads and results](docs/benchmarks.md) for the quick profile, full tables and limitations. To check fixtures, run the full profile and export a local CSV, use the following commands in order.
+
+```sh
+cargo bench --bench storage -- --test
+cargo bench --bench storage -- --save-baseline phase4d --plotting-backend plotters
+python benchmarks/export.py
+python benchmarks/report.py target/storage_baseline.csv
+```
+
+To explore the [recorded baseline](benchmarks/results/storage_baseline.csv) without rerunning the benchmarks, run `python benchmarks/report.py` and open `target/storage-report.html`.
 
 ## Encode a RESP2 frame
 
