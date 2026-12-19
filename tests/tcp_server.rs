@@ -3,6 +3,7 @@ use std::net::{Shutdown, TcpStream};
 use std::thread;
 use std::time::Duration;
 
+use ferrumdb::protocol::{Frame, encode};
 use ferrumdb::server;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -219,6 +220,17 @@ fn protocol_errors_close_only_the_bad_connection_without_resynchronizing() {
 
 #[test]
 fn continues_after_a_client_write_failure() {
+    after_failed_response(PING, |second| exchange(second, PING, PONG));
+}
+
+#[test]
+fn completed_set_survives_a_failed_response_write() {
+    after_failed_response(&request(&[b"SET", b"k", b"v"]), |second| {
+        exchange(second, &request(&[b"GET", b"k"]), b"$1\r\nv\r\n");
+    });
+}
+
+fn after_failed_response(first_request: &[u8], verify: impl FnOnce(&mut TcpStream)) {
     let listener = server::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let mut first = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
@@ -226,9 +238,9 @@ fn continues_after_a_client_write_failure() {
     listener.set_nonblocking(true).unwrap();
     let (broken, _) = listener.accept().unwrap();
     set_timeouts(&broken);
-    // Force the PONG write to fail without racing a remote reset.
+    // Force the reply write to fail without racing a remote reset.
     broken.shutdown(Shutdown::Write).unwrap();
-    first.write_all(PING).unwrap();
+    first.write_all(first_request).unwrap();
     first.shutdown(Shutdown::Write).unwrap();
 
     let mut second = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
@@ -241,7 +253,7 @@ fn continues_after_a_client_write_failure() {
                 .map(|stream| stream.inspect(set_timeouts));
             server::serve(std::iter::once(Ok(broken)).chain(next)).unwrap();
         });
-        exchange(&mut second, PING, PONG);
+        verify(&mut second);
         drop(second);
     });
 }
@@ -269,4 +281,189 @@ fn skips_transient_accept_errors_but_returns_a_listener_failure() {
         server::serve(incoming).unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
+}
+
+fn request(parts: &[&[u8]]) -> Vec<u8> {
+    let frame = Frame::Array(
+        parts
+            .iter()
+            .map(|p| Frame::BulkString(p.to_vec()))
+            .collect(),
+    );
+    let mut wire = Vec::new();
+    encode(&frame, &mut wire).unwrap();
+    wire
+}
+
+#[test]
+fn keys_are_binary_case_sensitive_and_may_be_empty() {
+    with_server(|[mut client]| {
+        for (key, value) in [
+            (b"".as_slice(), b"".as_slice()),
+            (b"k", b"lower"),
+            (b"K", b"upper"),
+            (b"\xff\0\r\n", b"\x80\r\n\0\xff"),
+        ] {
+            exchange(&mut client, &request(&[b"SeT", key, value]), b"+OK\r\n");
+        }
+        exchange(&mut client, &request(&[b"get", b""]), b"$0\r\n\r\n");
+        exchange(&mut client, &request(&[b"GET", b"k"]), b"$5\r\nlower\r\n");
+        exchange(&mut client, &request(&[b"GET", b"K"]), b"$5\r\nupper\r\n");
+        exchange(
+            &mut client,
+            &request(&[b"GET", b"\xff\0\r\n"]),
+            b"$5\r\n\x80\r\n\0\xff\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"exists", b"", b"\xff\0\r\n", b""]),
+            b":3\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"del", b"", b"\xff\0\r\n"]),
+            b":2\r\n",
+        );
+        exchange(&mut client, &request(&[b"GET", b""]), b"$-1\r\n");
+    });
+}
+
+#[test]
+fn three_clients_share_one_database_and_other_servers_start_empty() {
+    let get = request(&[b"GET", b"k"]);
+    with_server(|[mut a, mut b, mut c]| {
+        exchange(&mut a, &request(&[b"SET", b"k", b"first"]), b"+OK\r\n");
+        drop(a);
+        exchange(&mut b, &get, b"$5\r\nfirst\r\n");
+        exchange(&mut b, &request(&[b"SET", b"k", b"second"]), b"+OK\r\n");
+        drop(b);
+        // Run a separate server while the first one still owns its database.
+        with_server(|[mut other]| {
+            exchange(&mut other, &get, b"$-1\r\n");
+            exchange(
+                &mut other,
+                &request(&[b"SET", b"k", b"isolated"]),
+                b"+OK\r\n",
+            );
+        });
+        exchange(&mut c, &get, b"$6\r\nsecond\r\n");
+    });
+    with_server(|[mut restarted]| exchange(&mut restarted, &get, b"$-1\r\n"));
+}
+
+#[test]
+fn one_write_executes_mutations_errors_and_duplicate_keys_in_order() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"SET", b"a", b"old"]),
+            request(&[b"GET", b"a"]),
+            request(&[b"SET", b"a", b"new"]),
+            request(&[b"SET", b"b", b"two"]),
+            request(&[b"SET", b"a", b"bad", b"XX"]),
+            request(&[b"GET", b"a"]),
+            request(&[b"EXISTS", b"a", b"a", b"b", b"missing"]),
+            request(&[b"DEL", b"a", b"a", b"missing", b"b"]),
+            request(&[b"EXISTS", b"a", b"b"]),
+            request(&[b"GET", b"a"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n$3\r\nold\r\n+OK\r\n+OK\r\n\
+            -ERR wrong number of arguments for 'set' command\r\n$3\r\nnew\r\n\
+            :3\r\n:2\r\n:0\r\n$-1\r\n",
+        );
+        exchange(&mut client, PING, PONG);
+    });
+}
+
+#[test]
+fn invalid_last_del_argument_leaves_every_key_intact() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"SET", b"a", b"1"]),
+            request(&[b"SET", b"b", b"2"]),
+            b"*4\r\n$3\r\nDEL\r\n$1\r\na\r\n$1\r\nb\r\n:3\r\n".to_vec(),
+            request(&[b"GET", b"a"]),
+            request(&[b"GET", b"b"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n+OK\r\n-ERR arguments must be bulk strings\r\n$1\r\n1\r\n$1\r\n2\r\n",
+        );
+    });
+}
+
+#[test]
+fn fragmented_set_and_incomplete_next_set_preserve_order() {
+    with_server(|[mut client]| {
+        let key = "水".as_bytes();
+        let value = "é🦀".as_bytes();
+        for byte in request(&[b"SET", key, value]) {
+            client.write_all(&[byte]).unwrap();
+        }
+        read_reply(&mut client, b"+OK\r\n");
+        // The GET must finish while the next SET still lacks its bulk header LF.
+        let mut prefix = request(&[b"GET", key]);
+        prefix.extend_from_slice("*3\r\n$3\r\nSET\r\n$3\r\n水\r\n$4\r".as_bytes());
+        exchange(&mut client, &prefix, "$6\r\né🦀\r\n".as_bytes());
+        client.write_all(b"\n\0\r\n\xff\r").unwrap();
+        let mut tail = vec![b'\n'];
+        tail.extend(request(&[b"GET", key]));
+        exchange(&mut client, &tail, b"+OK\r\n$4\r\n\0\r\n\xff\r\n");
+    });
+}
+
+#[test]
+fn partial_and_malformed_sets_cannot_replace_completed_data() {
+    with_server(|[mut first, mut second, mut third]| {
+        let get = request(&[b"GET", b"k"]);
+        let mut pipeline = request(&[b"SET", b"k", b"safe"]);
+        // Even all four data bytes and a CR do not complete this SET.
+        pipeline.extend_from_slice(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$4\r\nlost\r");
+        first.write_all(&pipeline).unwrap();
+        first.shutdown(Shutdown::Write).unwrap();
+        read_reply(&mut first, b"+OK\r\n-ERR truncated request\r\n");
+        assert_eof(&mut first);
+        exchange(&mut second, &get, b"$4\r\nsafe\r\n");
+        let mut malformed = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nbad\r!".to_vec();
+        malformed.extend(request(&[b"DEL", b"k"]));
+        exchange(&mut second, &malformed, b"-ERR protocol error\r\n");
+        assert_eof(&mut second);
+        exchange(&mut third, &get, b"$4\r\nsafe\r\n");
+        exchange(&mut third, PING, PONG);
+    });
+}
+
+#[test]
+fn dropped_client_with_incomplete_set_leaves_the_previous_value() {
+    with_server(|[mut first, mut second]| {
+        exchange(&mut first, &request(&[b"SET", b"k", b"old"]), b"+OK\r\n");
+        first
+            .write_all(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\nab")
+            .unwrap();
+        drop(first);
+        exchange(&mut second, &request(&[b"GET", b"k"]), b"$3\r\nold\r\n");
+    });
+}
+
+#[test]
+fn round_trips_a_mebibyte_without_duplex_backpressure() {
+    with_server(|[mut client]| {
+        let payload: Vec<u8> = (0..=255).cycle().take(1024 * 1024).collect();
+        // Finish the upload and read OK before asking for the large download.
+        exchange(
+            &mut client,
+            &request(&[b"SET", b"large", &payload]),
+            b"+OK\r\n",
+        );
+        client.write_all(&request(&[b"GET", b"large"])).unwrap();
+        read_reply(&mut client, b"$1048576\r\n");
+        read_reply(&mut client, &payload);
+        read_reply(&mut client, b"\r\n");
+        exchange(&mut client, PING, PONG);
+    });
 }
