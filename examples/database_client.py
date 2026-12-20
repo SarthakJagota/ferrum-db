@@ -84,12 +84,36 @@ def main():
     name, blob, empty = (prefix + k for k in (b"name", b"blob", b"empty"))
     missing = prefix + b"missing"
     counter = prefix + b"counter"
-    keys = (name, blob, empty, missing, counter)
+    text = prefix + b"text"
+    keys = (name, blob, empty, missing, counter, text)
+    accent = "é".encode("utf-8")
+    crab = "🦀".encode("utf-8")
+    baseline = None
     binary = b"\x00\xff\r\n\x80"
     try:
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
             client.sendall(request(b"PING"))
             check(reader, "A PING", "+PONG")
+            client.sendall(request(b"EXISTS", *keys))
+            check(reader, "A demo keys already present", 0)
+            client.sendall(request(b"DBSIZE"))
+            initial = read_reply(reader)
+            if not isinstance(initial, int) or initial < 0:
+                raise ValueError("unexpected DBSIZE reply")
+            baseline = initial
+            print(f"A initial DBSIZE -> {baseline}")
+            client.sendall(request(b"APPEND", text, accent))
+            check(reader, "A APPEND new UTF-8 string", 2)
+            client.sendall(request(b"DBSIZE"))
+            check(reader, "A DBSIZE after insertion", baseline + 1)
+            client.sendall(request(b"APPEND", text, crab))
+            check(reader, "A APPEND more UTF-8 bytes", 6)
+            client.sendall(request(b"STRLEN", text))
+            check(reader, "A Unicode STRLEN", 6)
+            client.sendall(request(b"APPEND", empty, b""))
+            check(reader, "A APPEND empty to missing", 0)
+            client.sendall(request(b"DBSIZE"))
+            check(reader, "A DBSIZE after empty insertion", baseline + 2)
             client.sendall(request(b"SET", name, b"Sarthak"))
             check(reader, "A SET name", "+OK")
             client.sendall(request(b"GET", name))
@@ -105,6 +129,17 @@ def main():
             pipeline = [
                 ((b"MGET", blob, missing, empty, blob), "MGET after reconnect",
                  [binary, None, b"", binary]),
+                ((b"GET", text), "GET appended bytes after reconnect", accent + crab),
+                ((b"APPEND", blob, binary), "APPEND binary", len(binary) * 2),
+                ((b"GET", blob), "GET binary concatenation", binary * 2),
+                ((b"SET", text, b"10"), "overwrite text", "+OK"),
+                ((b"DBSIZE",), "DBSIZE after overwrite", baseline + 5),
+                ((b"APPEND", text, b"5"), "APPEND digit", 3),
+                ((b"INCR", text), "INCR appended digits", 106),
+                ((b"APPEND", text), "invalid APPEND",
+                 "-ERR wrong number of arguments for 'append' command"),
+                ((b"STRLEN", text), "STRLEN after error", 3),
+                ((b"GET", text), "GET after invalid APPEND", b"106"),
                 ((b"GET", counter), "GET counter after reconnect", b"-1"),
                 ((b"INCR", counter), "INCR", 0),
                 ((b"INCRBY", counter, b"-15"), "INCRBY -15", -15),
@@ -142,7 +177,9 @@ def main():
                 ((b"SET", missing, b"updated", b"Xx"), "XX present", "+OK"),
                 ((b"MGET", missing, name, missing), "MGET after conditions",
                  [b"updated", b"Rust", b"updated"]),
+                ((b"DBSIZE",), "DBSIZE before deletion", baseline + 6),
                 ((b"DEL", name, name, blob), "DEL with duplicate", 2),
+                ((b"DBSIZE",), "DBSIZE after deletion", baseline + 4),
                 ((b"GET", name), "GET missing", None),
                 ((b"ECHO", binary), "ECHO binary", binary),
             ]
@@ -150,13 +187,16 @@ def main():
             for _, label, expected in pipeline:
                 check(reader, f"B pipeline {label}", expected)
     finally:
-        # A fresh connection can clean up even after a failed pipeline check.
-        with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
-            client.sendall(request(b"DEL", *keys))
-            if read_reply(reader) not in range(len(keys) + 1):
-                raise ValueError("unexpected cleanup reply")
-            client.sendall(request(b"EXISTS", *keys))
-            check(reader, "Cleanup remaining keys", 0)
+        # Start cleanup only after confirming the unique keys were absent.
+        if baseline is not None:
+            with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
+                client.sendall(request(b"DEL", *keys))
+                if read_reply(reader) not in range(len(keys) + 1):
+                    raise ValueError("unexpected cleanup reply")
+                client.sendall(request(b"EXISTS", *keys))
+                check(reader, "Cleanup remaining keys", 0)
+                client.sendall(request(b"DBSIZE"))
+                check(reader, "Cleanup restored initial DBSIZE", baseline)
 
 
 if __name__ == "__main__":
