@@ -53,6 +53,9 @@ enum Arithmetic {
 
 #[derive(Debug)]
 enum Step {
+    Append(usize, Vec<u8>),
+    Strlen(usize),
+    Dbsize,
     Arithmetic(usize, Arithmetic),
     Set(usize, Vec<u8>),
     Get(usize),
@@ -131,6 +134,9 @@ fn pairs() -> impl Strategy<Value = Vec<(usize, Vec<u8>)>> {
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
+        6 => (0..KEYS.len(), payload()).prop_map(|(k, v)| Step::Append(k, v)),
+        3 => (0..KEYS.len()).prop_map(Step::Strlen),
+        2 => Just(()).prop_map(|_| Step::Dbsize),
         10 => (0..KEYS.len(), arithmetic()).prop_map(|(k, op)| Step::Arithmetic(k, op)),
         5 => (0..KEYS.len(), payload()).prop_map(|(k, v)| Step::Set(k, v)),
         3 => (0..KEYS.len()).prop_map(Step::Get),
@@ -153,6 +159,9 @@ fn bulk(bytes: &[u8]) -> Frame {
 
 fn request(step: &Step) -> Frame {
     let items = match step {
+        Step::Append(k, suffix) => vec![bulk(b"APPEND"), bulk(KEYS[*k]), bulk(suffix)],
+        Step::Strlen(k) => vec![bulk(b"strlen"), bulk(KEYS[*k])],
+        Step::Dbsize => vec![bulk(b"DbSize")],
         Step::Arithmetic(k, op) => match op {
             Arithmetic::Incr => vec![bulk(b"INCR"), bulk(KEYS[*k])],
             Arithmetic::Decr => vec![bulk(b"decr"), bulk(KEYS[*k])],
@@ -245,6 +254,16 @@ fn model_arithmetic(model: &mut Model, k: usize, op: &Arithmetic) -> Frame {
 // interprets wire bytes or consults the actual reply.
 fn expected(step: &Step, model: &mut Model) -> Frame {
     let reply = match step {
+        // Each step supplies at most 128 bytes. Even 48 consecutive appends
+        // stay well below the production limit. Narrow limits have a unit property.
+        Step::Append(k, suffix) => {
+            let mut value = model.slots[*k].clone().unwrap_or_default();
+            value.extend_from_slice(suffix);
+            model.put(*k, &value);
+            Frame::Integer(value.len() as i64)
+        }
+        Step::Strlen(k) => Frame::Integer(model.slots[*k].as_ref().map_or(0, Vec::len) as i64),
+        Step::Dbsize => Frame::Integer(model.slots.iter().flatten().count() as i64),
         Step::Arithmetic(k, op) => model_arithmetic(model, *k, op),
         Step::Set(k, v) => {
             model.put(*k, v);
@@ -318,6 +337,11 @@ fn compare(store: &Store, model: &Model) -> TestCaseResult {
     let stats = store.stats();
     prop_assert_eq!(stats.key_count, store.len());
     prop_assert_eq!(stats.dataset_bytes(), model.logical_bytes());
+    prop_assert_eq!(
+        stats.value_bytes,
+        slots.iter().flatten().map(Vec::len).sum::<usize>()
+    );
+    prop_assert_eq!(stats.key_bytes, model.logical_bytes() - stats.value_bytes);
     prop_assert_eq!(stats.value_capacity_bytes, retained_values);
     prop_assert_eq!(stats.peak_dataset_bytes, model.peak);
     prop_assert_eq!(stats.successful_writes, model.writes);
@@ -360,7 +384,7 @@ proptest! {
                     let reference = expected(step, &mut model);
                     prop_assert_eq!(decode(&wire)?, Some((reference, wire.len())), "step {}", index);
                     let unchanged = match step {
-                        Step::Set(..) | Step::Del(_) | Step::Conditional(..) | Step::Mset(_) => false,
+                        Step::Set(..) | Step::Del(_) | Step::Conditional(..) | Step::Mset(_) | Step::Append(..) => false,
                         Step::Arithmetic(..) => model.writes == before.successful_writes
                             && model.failures == before.failed_mutations,
                         _ => true,
@@ -376,6 +400,40 @@ proptest! {
         }
         decoder.finish()?;
         prop_assert_eq!(index, steps.len());
+    }
+
+    #[test]
+    fn append_creates_even_empty_keys_and_preserves_every_prefix(
+        k in 0..KEYS.len(),
+        suffixes in vec(payload(), 1..=12),
+        replacement in payload(),
+    ) {
+        let mut store = Store::new();
+        let mut expected = Vec::new();
+        let before = store.stats();
+        prop_assert_eq!(execute(request(&Step::Strlen(k)), &mut store), Frame::Integer(0));
+        prop_assert_eq!(execute(request(&Step::Dbsize), &mut store), Frame::Integer(0));
+        prop_assert_eq!(store.stats(), before);
+        for (i, suffix) in suffixes.into_iter().enumerate() {
+            expected.extend_from_slice(&suffix);
+            let step = Step::Append(k, suffix);
+            let len = expected.len() as i64;
+            prop_assert_eq!(execute(request(&step), &mut store), Frame::Integer(len));
+            let after = store.stats();
+            prop_assert_eq!(after.successful_writes, i as u64 + 1);
+            prop_assert_eq!(after.value_bytes, expected.len());
+            prop_assert_eq!(execute(request(&Step::Strlen(k)), &mut store), Frame::Integer(len));
+            prop_assert_eq!(execute(request(&Step::Dbsize), &mut store), Frame::Integer(1));
+            prop_assert_eq!(execute(request(&Step::Get(k)), &mut store), bulk(&expected));
+            prop_assert_eq!(store.stats(), after);
+        }
+        let nx = Step::Conditional(k, replacement.clone(), true);
+        prop_assert_eq!(execute(request(&nx), &mut store), Frame::NullBulkString);
+        prop_assert_eq!(execute(request(&Step::Get(k)), &mut store), bulk(&expected));
+        let xx = Step::Conditional(k, replacement.clone(), false);
+        prop_assert_eq!(execute(request(&xx), &mut store), Frame::SimpleString("OK".into()));
+        prop_assert_eq!(execute(request(&Step::Get(k)), &mut store), bulk(&replacement));
+        prop_assert_eq!(execute(request(&Step::Dbsize), &mut store), Frame::Integer(1));
     }
 
     #[test]
