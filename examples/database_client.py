@@ -83,6 +83,8 @@ def main():
     prefix = b"ferrumdb:demo:" + uuid4().hex.encode("ascii") + b":"
     name, blob, empty = (prefix + k for k in (b"name", b"blob", b"empty"))
     missing = prefix + b"missing"
+    counter = prefix + b"counter"
+    keys = (name, blob, empty, missing, counter)
     binary = b"\x00\xff\r\n\x80"
     try:
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
@@ -94,6 +96,8 @@ def main():
             check(reader, "A GET name", b"Sarthak")
             client.sendall(request(b"MSET", blob, b"old", empty, b"", blob, binary))
             check(reader, "A MSET with duplicate", "+OK")
+            client.sendall(request(b"DECR", counter))
+            check(reader, "A DECR missing counter", -1)
 
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
             client.sendall(request(b"GET", name))
@@ -101,6 +105,25 @@ def main():
             pipeline = [
                 ((b"MGET", blob, missing, empty, blob), "MGET after reconnect",
                  [binary, None, b"", binary]),
+                ((b"GET", counter), "GET counter after reconnect", b"-1"),
+                ((b"INCR", counter), "INCR", 0),
+                ((b"INCRBY", counter, b"-15"), "INCRBY -15", -15),
+                ((b"DECRBY", counter, b"-5"), "DECRBY -5", -10),
+                ((b"DECR", counter), "DECR", -11),
+                ((b"INCRBY", counter, b"20"), "INCRBY 20", 9),
+                ((b"MGET", counter, missing), "MGET counter and missing", [b"9", None]),
+                ((b"INCRBY", counter, b"01"), "noncanonical operand",
+                 "-ERR value is not an integer or out of range"),
+                ((b"DECRBY", counter, b"-9223372036854775808"), "minimum decrement",
+                 "-ERR decrement would overflow"),
+                ((b"DECRBY", counter, b"2"), "DECRBY after errors", 7),
+                ((b"SET", counter, b"9223372036854775807"), "SET maximum", "+OK"),
+                ((b"INCR", counter), "INCR overflow", "-ERR increment or decrement would overflow"),
+                ((b"GET", counter), "GET unchanged counter", b"9223372036854775807"),
+                ((b"DECR", counter), "DECR after overflow", 9223372036854775806),
+                ((b"INCR", name), "INCR nonnumeric value",
+                 "-ERR value is not an integer or out of range"),
+                ((b"GET", name), "GET unchanged name", b"Sarthak"),
                 ((b"SET", name, b"Rust"), "overwrite name", "+OK"),
                 ((b"SET", blob, binary), "SET binary", "+OK"),
                 ((b"GET", blob), "GET binary", binary),
@@ -129,10 +152,10 @@ def main():
     finally:
         # A fresh connection can clean up even after a failed pipeline check.
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
-            client.sendall(request(b"DEL", name, blob, empty, missing))
-            if read_reply(reader) not in (0, 1, 2, 3, 4):
+            client.sendall(request(b"DEL", *keys))
+            if read_reply(reader) not in range(len(keys) + 1):
                 raise ValueError("unexpected cleanup reply")
-            client.sendall(request(b"EXISTS", name, blob, empty, missing))
+            client.sendall(request(b"EXISTS", *keys))
             check(reader, "Cleanup remaining keys", 0)
 
 
