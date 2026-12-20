@@ -14,6 +14,7 @@ struct Model {
     writes: u64,
     deletions: u64,
     rejections: u64,
+    failures: u64,
     peak: usize,
 }
 
@@ -42,8 +43,17 @@ fn config() -> ProptestConfig {
     config
 }
 
+#[derive(Clone, Debug)]
+enum Arithmetic {
+    Incr,
+    Decr,
+    IncrBy(Vec<u8>),
+    DecrBy(Vec<u8>),
+}
+
 #[derive(Debug)]
 enum Step {
+    Arithmetic(usize, Arithmetic),
     Set(usize, Vec<u8>),
     Get(usize),
     Del(Vec<usize>),
@@ -58,11 +68,56 @@ enum Step {
     InvalidDel(Vec<usize>),
 }
 
+fn decimal() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![
+        1 => Just(i64::MIN),
+        1 => Just(i64::MAX),
+        1 => Just(-1),
+        1 => Just(0),
+        1 => Just(1),
+        4 => any::<i64>(),
+    ]
+    .prop_map(|n| n.to_string().into_bytes())
+}
+
+fn invalid_number() -> impl Strategy<Value = Vec<u8>> {
+    prop::sample::select(vec![
+        b"".as_slice(),
+        b"+1",
+        b"01",
+        b"-0",
+        b" 3",
+        b"4 ",
+        b"1.0",
+        b"1e3",
+        b"1\0",
+        b"\xff",
+        b"9223372036854775808",
+        b"-9223372036854775809",
+    ])
+    .prop_map(<[u8]>::to_vec)
+}
+
+fn operand() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![6 => decimal(), 2 => invalid_number(), 1 => vec(any::<u8>(), 0..=32)]
+}
+
+fn arithmetic() -> impl Strategy<Value = Arithmetic> {
+    prop_oneof![
+        Just(Arithmetic::Incr),
+        Just(Arithmetic::Decr),
+        operand().prop_map(Arithmetic::IncrBy),
+        operand().prop_map(Arithmetic::DecrBy),
+    ]
+}
+
 fn payload() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         1 => Just(Vec::new()),
         1 => Just(b"\0\xff\r\n".to_vec()),
         4 => vec(any::<u8>(), 1..=128),
+        5 => decimal(),
+        2 => invalid_number(),
     ]
 }
 
@@ -76,6 +131,7 @@ fn pairs() -> impl Strategy<Value = Vec<(usize, Vec<u8>)>> {
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
+        10 => (0..KEYS.len(), arithmetic()).prop_map(|(k, op)| Step::Arithmetic(k, op)),
         5 => (0..KEYS.len(), payload()).prop_map(|(k, v)| Step::Set(k, v)),
         3 => (0..KEYS.len()).prop_map(Step::Get),
         2 => indices().prop_map(Step::Del),
@@ -97,6 +153,12 @@ fn bulk(bytes: &[u8]) -> Frame {
 
 fn request(step: &Step) -> Frame {
     let items = match step {
+        Step::Arithmetic(k, op) => match op {
+            Arithmetic::Incr => vec![bulk(b"INCR"), bulk(KEYS[*k])],
+            Arithmetic::Decr => vec![bulk(b"decr"), bulk(KEYS[*k])],
+            Arithmetic::IncrBy(n) => vec![bulk(b"incRBY"), bulk(KEYS[*k]), bulk(n)],
+            Arithmetic::DecrBy(n) => vec![bulk(b"DECRBY"), bulk(KEYS[*k]), bulk(n)],
+        },
         Step::Set(k, v) => vec![bulk(b"SET"), bulk(KEYS[*k]), bulk(v)],
         Step::Get(k) => vec![bulk(b"gEt"), bulk(KEYS[*k])],
         Step::Del(keys) | Step::Exists(keys) | Step::InvalidDel(keys) => {
@@ -140,10 +202,50 @@ fn request(step: &Step) -> Frame {
     Frame::Array(items)
 }
 
+// The oracle checks a wide decimal round trip instead of inspecting prefixes.
+// A sum or difference of two i64 values always fits in i128.
+const SIGNED_RANGE: std::ops::RangeInclusive<i128> = i64::MIN as i128..=i64::MAX as i128;
+
+fn model_number(bytes: &[u8]) -> Option<i128> {
+    let n: i128 = std::str::from_utf8(bytes).ok()?.parse().ok()?;
+    (SIGNED_RANGE.contains(&n) && n.to_string().as_bytes() == bytes).then_some(n)
+}
+
+fn model_arithmetic(model: &mut Model, k: usize, op: &Arithmetic) -> Frame {
+    let invalid = || Frame::Error("ERR value is not an integer or out of range".into());
+    let delta = match op {
+        Arithmetic::Incr => 1,
+        Arithmetic::Decr => -1,
+        Arithmetic::IncrBy(bytes) => match model_number(bytes) {
+            Some(n) => n,
+            None => return invalid(),
+        },
+        Arithmetic::DecrBy(bytes) => match model_number(bytes) {
+            Some(n) if n == i128::from(i64::MIN) => {
+                return Frame::Error("ERR decrement would overflow".into());
+            }
+            Some(n) => -n,
+            None => return invalid(),
+        },
+    };
+    let Some(current) = model.slots[k].as_deref().map_or(Some(0), model_number) else {
+        model.failures += 1;
+        return invalid();
+    };
+    let result = current + delta;
+    if !SIGNED_RANGE.contains(&result) {
+        model.failures += 1;
+        return Frame::Error("ERR increment or decrement would overflow".into());
+    }
+    model.put(k, result.to_string().as_bytes());
+    Frame::Integer(result as i64)
+}
+
 // Only the generated slot numbers drive this oracle. It never calls Store,
 // interprets wire bytes or consults the actual reply.
 fn expected(step: &Step, model: &mut Model) -> Frame {
     let reply = match step {
+        Step::Arithmetic(k, op) => model_arithmetic(model, *k, op),
         Step::Set(k, v) => {
             model.put(*k, v);
             Frame::SimpleString("OK".into())
@@ -221,7 +323,7 @@ fn compare(store: &Store, model: &Model) -> TestCaseResult {
     prop_assert_eq!(stats.successful_writes, model.writes);
     prop_assert_eq!(stats.successful_deletions, model.deletions);
     prop_assert_eq!(stats.rejected_conditional_writes, model.rejections);
-    prop_assert_eq!(stats.failed_mutations, 0);
+    prop_assert_eq!(stats.failed_mutations, model.failures);
     Ok(())
 }
 
@@ -257,7 +359,13 @@ proptest! {
                     encode(&reply, &mut wire)?;
                     let reference = expected(step, &mut model);
                     prop_assert_eq!(decode(&wire)?, Some((reference, wire.len())), "step {}", index);
-                    if !matches!(step, Step::Set(..) | Step::Del(_) | Step::Conditional(..) | Step::Mset(_)) {
+                    let unchanged = match step {
+                        Step::Set(..) | Step::Del(_) | Step::Conditional(..) | Step::Mset(_) => false,
+                        Step::Arithmetic(..) => model.writes == before.successful_writes
+                            && model.failures == before.failed_mutations,
+                        _ => true,
+                    };
+                    if unchanged {
                         prop_assert_eq!(store.stats(), before);
                     }
                     compare(&store, &model)?;
@@ -268,6 +376,51 @@ proptest! {
         }
         decoder.finish()?;
         prop_assert_eq!(index, steps.len());
+    }
+
+    #[test]
+    fn signed_updates_match_wide_arithmetic_and_canonical_bytes(
+        key in 0..KEYS.len(),
+        initial in proptest::option::of(decimal()),
+        amount in decimal(),
+        subtract in any::<bool>(),
+    ) {
+        let mut store = Store::new();
+        let mut model = Model::default();
+        if let Some(value) = initial {
+            let set = Step::Set(key, value);
+            prop_assert_eq!(execute(request(&set), &mut store), expected(&set, &mut model));
+        }
+        let op = if subtract { Arithmetic::DecrBy(amount) } else { Arithmetic::IncrBy(amount) };
+        let step = Step::Arithmetic(key, op);
+        prop_assert_eq!(execute(request(&step), &mut store), expected(&step, &mut model));
+        compare(&store, &model)?;
+    }
+
+    #[test]
+    fn rejected_operands_never_consult_the_stored_value(
+        key in 0..KEYS.len(),
+        initial in proptest::option::of(payload()),
+        invalid in invalid_number(),
+    ) {
+        let mut store = Store::new();
+        if let Some(value) = &initial {
+            store.set(KEYS[key].to_vec(), Value::String(value.clone()));
+        }
+        let before = store.stats();
+        for op in [Arithmetic::IncrBy(invalid.clone()), Arithmetic::DecrBy(invalid)] {
+            let step = Step::Arithmetic(key, op);
+            prop_assert_eq!(execute(request(&step), &mut store),
+                            Frame::Error("ERR value is not an integer or out of range".into()));
+            prop_assert_eq!(store.stats(), before);
+        }
+        let minimum = Arithmetic::DecrBy(b"-9223372036854775808".to_vec());
+        let step = Step::Arithmetic(key, minimum);
+        prop_assert_eq!(execute(request(&step), &mut store),
+                        Frame::Error("ERR decrement would overflow".into()));
+        prop_assert_eq!(store.stats(), before);
+        let old = initial.map(Value::String);
+        prop_assert_eq!(store.get(KEYS[key]), old.as_ref());
     }
 
     #[test]
