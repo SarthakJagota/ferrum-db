@@ -864,3 +864,216 @@ fn oversized_incoming_bulk_closes_only_that_connection_before_append() {
         exchange(&mut second, &request(&[b"APPEND", b"k", b"!"]), b":4\r\n");
     });
 }
+
+// Read just one bulk reply, leaving the next pipelined response untouched.
+fn read_info(client: &mut TcpStream) -> String {
+    read_reply(client, b"$");
+    let mut digits = Vec::new();
+    loop {
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        if byte[0] == b'\r' {
+            break;
+        }
+        assert!(byte[0].is_ascii_digit() && digits.len() < 5);
+        digits.push(byte[0]);
+    }
+    read_reply(client, b"\n");
+    let len = std::str::from_utf8(&digits)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(len <= 4096);
+    let mut body = vec![0; len];
+    client.read_exact(&mut body).unwrap();
+    read_reply(client, b"\r\n");
+    let text = String::from_utf8(body).unwrap();
+    assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
+    text
+}
+
+fn metric(text: &str, name: &str) -> u64 {
+    let (_, value) = text
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| *key == name)
+        .unwrap_or_else(|| panic!("missing {name} in {text}"));
+    value.parse().unwrap()
+}
+
+#[test]
+fn info_server_reports_the_actual_port_and_monotonic_uptime() {
+    with_server(|[mut first, mut second]| {
+        let address = first.peer_addr().unwrap();
+        for byte in request(&[b"iNFO", b"seRvER"]) {
+            first.write_all(&[byte]).unwrap();
+        }
+        let server = read_info(&mut first);
+        assert!(server.starts_with("# Server\r\n"));
+        assert!(server.contains(&format!(
+            "ferrumdb_version:{}\r\n",
+            env!("CARGO_PKG_VERSION")
+        )));
+        assert!(!server.contains("redis_version:"));
+        assert_eq!(metric(&server, "tcp_port"), u64::from(address.port()));
+        assert_eq!(metric(&server, "arch_bits"), u64::from(usize::BITS));
+        assert!(server.contains(&format!("os:{}\r\n", std::env::consts::OS)));
+        let uptime = metric(&server, "uptime_in_seconds");
+        assert_eq!(metric(&server, "uptime_in_days"), uptime / 86_400);
+        drop(first);
+        second
+            .write_all(&request(&[b"INFO", b"stats", b"server", b"Stats"]))
+            .unwrap();
+        let next = read_info(&mut second);
+        assert!(metric(&next, "uptime_in_seconds") >= uptime);
+        assert_eq!(metric(&next, "total_connections_received"), 2);
+        assert_eq!(metric(&next, "total_commands_processed"), 1);
+        assert_eq!(next.matches("# Stats\r\n").count(), 1);
+        assert!(next.contains("\r\n\r\n# Stats\r\n"));
+        assert!(!next.contains("# Memory"));
+    });
+}
+
+#[test]
+fn info_stats_snapshot_precedes_itself_and_counts_pipeline_outcomes_once() {
+    with_server(|[mut client]| {
+        let stats = request(&[b"INFO", b"stats"]);
+        let pipeline = [
+            stats.clone(),
+            request(&[b"MSET", b"a", b"x", b"b", b"2", b"b", b"3"]),
+            request(&[b"INCR", b"a"]),
+            request(&[b"SET", b"b", b"4", b"NX"]),
+            request(&[b"UNKNOWN"]),
+            b"*2\r\n$4\r\nINFO\r\n:3\r\n".to_vec(),
+            b":42\r\n".to_vec(),
+            request(&[b"DEL", b"b", b"b"]),
+            stats.clone(),
+            stats,
+        ]
+        .concat();
+        client.write_all(&pipeline).unwrap();
+        let initial = read_info(&mut client);
+        assert_eq!(metric(&initial, "total_connections_received"), 1);
+        assert_eq!(metric(&initial, "total_commands_processed"), 0);
+        read_reply(
+            &mut client,
+            b"+OK\r\n-ERR value is not an integer or out of range\r\n\
+            $-1\r\n-ERR unknown command\r\n-ERR arguments must be bulk strings\r\n\
+            -ERR expected a command array\r\n:1\r\n",
+        );
+        let snapshot = read_info(&mut client);
+        for (name, value) in [
+            ("total_commands_processed", 8),
+            ("ferrumdb_commands_succeeded", 4),
+            ("ferrumdb_command_errors", 4),
+            ("ferrumdb_protocol_errors", 0),
+            ("ferrumdb_successful_writes", 3),
+            ("ferrumdb_successful_deletions", 1),
+            ("ferrumdb_successful_mutations", 4),
+            ("ferrumdb_failed_mutations", 1),
+            ("ferrumdb_rejected_conditional_writes", 1),
+        ] {
+            assert_eq!(metric(&snapshot, name), value, "{name}");
+        }
+        let next = read_info(&mut client);
+        assert_eq!(metric(&next, "total_commands_processed"), 9);
+        assert_eq!(metric(&next, "ferrumdb_commands_succeeded"), 5);
+        assert_eq!(metric(&next, "ferrumdb_command_errors"), 4);
+        exchange(&mut client, PING, PONG);
+    });
+}
+
+#[test]
+fn info_protocol_errors_count_bad_and_truncated_frames_only_once() {
+    with_server(|[mut http, mut malformed, mut partial, mut good]| {
+        exchange(
+            &mut http,
+            b"GET / HTTP/1.1\r\n\r\n",
+            b"-ERR protocol error\r\n",
+        );
+        assert_eof(&mut http);
+        exchange(
+            &mut malformed,
+            &[PING, b"$-2\r\n", PING].concat(),
+            b"+PONG\r\n-ERR protocol error\r\n",
+        );
+        assert_eof(&mut malformed);
+        partial.write_all(b"*1\r\n$4\r\nINF").unwrap();
+        partial.shutdown(Shutdown::Write).unwrap();
+        read_reply(&mut partial, b"-ERR truncated request\r\n");
+        assert_eof(&mut partial);
+
+        good.write_all(&request(&[b"INFO"])).unwrap();
+        let body = read_info(&mut good);
+        assert_eq!(metric(&body, "total_connections_received"), 4);
+        assert_eq!(metric(&body, "total_commands_processed"), 1);
+        assert_eq!(metric(&body, "ferrumdb_commands_succeeded"), 1);
+        assert_eq!(metric(&body, "ferrumdb_command_errors"), 0);
+        assert_eq!(metric(&body, "ferrumdb_protocol_errors"), 3);
+        assert_eq!(metric(&body, "ferrumdb_dataset_bytes"), 0);
+        assert!(body.ends_with("# Keyspace\r\n"));
+        exchange(&mut good, PING, PONG);
+    });
+}
+
+#[test]
+fn info_bulk_boundaries_and_memory_follow_binary_mutations() {
+    with_server(|[mut client]| {
+        let key = b"\xff\0";
+        exchange(
+            &mut client,
+            &request(&[b"INFO", b"keyspace"]),
+            b"$12\r\n# Keyspace\r\n\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"INFO", b"\xff\r\n"]),
+            b"$0\r\n\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"APPEND", key, b"a\0\r\n"]),
+            b":4\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"INFO", b"keyspace"]),
+            b"$44\r\n# Keyspace\r\ndb0:keys=1,expires=0,avg_ttl=0\r\n\r\n",
+        );
+        for parts in [
+            vec![b"INFO".as_slice()],
+            vec![b"INFO", b"ALL"],
+            vec![b"INFO", b"DEFAULT"],
+            vec![b"INFO", b"EVERYTHING"],
+        ] {
+            client.write_all(&request(&parts)).unwrap();
+            let all = read_info(&mut client);
+            let headings: Vec<_> = all.lines().filter(|l| l.starts_with('#')).collect();
+            assert_eq!(headings, ["# Server", "# Memory", "# Stats", "# Keyspace"]);
+            assert_eq!(metric(&all, "ferrumdb_dataset_bytes"), 6);
+            assert_eq!(metric(&all, "ferrumdb_successful_mutations"), 1);
+            assert!(all.ends_with("db0:keys=1,expires=0,avg_ttl=0\r\n"));
+        }
+        exchange(&mut client, &request(&[b"GET", key]), b"$4\r\na\0\r\n\r\n");
+        exchange(&mut client, &request(&[b"DEL", key]), b":1\r\n");
+        client.write_all(&request(&[b"INFO", b"memory"])).unwrap();
+        let memory = read_info(&mut client);
+        assert_eq!(metric(&memory, "ferrumdb_dataset_bytes"), 0);
+        assert_eq!(metric(&memory, "ferrumdb_buffer_capacity_bytes"), 0);
+        assert_eq!(metric(&memory, "ferrumdb_peak_dataset_bytes"), 6);
+    });
+}
+
+#[test]
+fn info_keeps_a_completed_command_even_after_a_failed_reply_write() {
+    after_failed_response(&request(&[b"SET", b"k", b"v"]), |client| {
+        client.write_all(&request(&[b"INFO", b"STATS"])).unwrap();
+        let stats = read_info(client);
+        assert_eq!(metric(&stats, "total_connections_received"), 2);
+        assert_eq!(metric(&stats, "total_commands_processed"), 1);
+        assert_eq!(metric(&stats, "ferrumdb_commands_succeeded"), 1);
+        assert_eq!(metric(&stats, "ferrumdb_successful_writes"), 1);
+        assert_eq!(metric(&stats, "ferrumdb_protocol_errors"), 0);
+        assert_eq!(metric(&stats, "ferrumdb_command_errors"), 0);
+    });
+}
