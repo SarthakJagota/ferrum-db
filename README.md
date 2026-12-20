@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 5D** adds `APPEND`, `STRLEN`, `DBSIZE` and a 16 MiB limit per stored string. The server supports fifteen RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 5E** adds `INFO` and independent RESP2 client verification. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## Supported commands
 
@@ -32,12 +32,45 @@ Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. K
 | [APPEND](https://redis.io/docs/latest/commands/append/) `key value` | `APPEND language Rust` | `:4\r\n` |
 | [STRLEN](https://redis.io/docs/latest/commands/strlen/) `key` | `STRLEN language` | `:4\r\n` |
 | [DBSIZE](https://redis.io/docs/latest/commands/dbsize/) | `DBSIZE` | `:5\r\n` |
+| [INFO](https://redis.io/docs/latest/commands/info/) `[section ...]` | `INFO KEYSPACE` | `$44\r\n# Keyspace\r\ndb0:keys=5,expires=0,avg_ttl=0\r\n\r\n` |
 
 An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n` on GET or in an MGET position. DEL, EXISTS and MGET each require at least one key.
 
 - `SET key value` accepts one optional suffix, `NX` for absent keys or `XX` for existing keys. Options are ASCII case-insensitive. `SET k NX` stores the literal bytes `NX`. A failed condition preserves the value and records one rejection. An unknown, repeated or conflicting option produces `-ERR syntax error\r\n` without changing any counters. Expiry options, GET and KEEPTTL are unsupported.
 - `MSET key value [key value ...]` validates the entire batch before one exclusive store call. Later pairs win for repeated keys. Every pair counts as a write and the logical peak uses the completed state. No other command can observe an intermediate state. Data remains volatile.
 - `MGET key [key ...]` preserves every position, including repeats. FerrumDB caps each **encoded MGET reply at 32 MiB**, independently of the input frame limit. The server checks borrowed lengths and all RESP2 framing before copying payloads. Excess yields only `-ERR response exceeds configured limit\r\n` and the connection stays open. This local policy limits wire bytes. Stored data, response frames and network buffers can coexist in memory.
+
+### INFO and server statistics
+
+Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insensitive. The server returns one bulk string containing CRLF-terminated fields in the order below. A blank line separates sections.
+
+| Section | Contents |
+| --- | --- |
+| `SERVER` | FerrumDB package version, monotonic uptime, TCP port, pointer width and OS |
+| `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
+| `STATS` | Accepted connections, processed commands, outcomes, protocol errors and storage mutation counters |
+| `KEYSPACE` | A `db0` row only when the database contains keys. Expiration counts are zero. |
+
+`INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all four supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
+
+For example, `INFO KEYSPACE SERVER` returned sections in server order on a local Windows run. Uptime, port, platform and key count depend on the running instance.
+
+~~~text
+# Server
+ferrumdb_version:0.1.0
+uptime_in_seconds:0
+uptime_in_days:0
+tcp_port:6380
+arch_bits:64
+os:windows
+
+# Keyspace
+db0:keys=4,expires=0,avg_ttl=0
+~~~
+
+`INFO STATS` includes the current accepted connection and all earlier completed requests. The current INFO request counts after its snapshot. A complete but invalid command increments the command error count. Malformed or truncated RESP2 increments the protocol error count and closes that connection. Storage failures and rejected conditions have separate counters.
+
+INFO reads a constant-time storage snapshot. Work scales with the section arguments and the bounded report size. No key scan is needed. Memory figures describe logical data and retained byte buffers. They exclude the hash table, allocator overhead and process RSS. See [metric definitions and lifecycle](docs/architecture.md#phase-5e-server-observability).
 
 ### Strings and database size
 
@@ -105,7 +138,7 @@ Send these as consecutive RESP2 arrays on a fresh database. Replies appear in or
 | `DEL a` | `1` |
 | `EXISTS a b` | `1` |
 
-Each connection has its own decoder and buffers. The dispatcher borrows one server-level store. SET and MSET move key and value buffers into the storage API. GET and MGET copy stored bytes into owned responses before encoding. Reads, PING, ECHO and syntax errors leave accounting unchanged. See the [batch and response design](docs/architecture.md#phase-5b-multi-key-commands-and-conditional-writes).
+Each connection has its own decoder and buffers. The dispatcher borrows one server-level store. SET and MSET move key and value buffers into the storage API. GET and MGET copy stored bytes into owned responses before encoding. Reads, PING, ECHO and syntax errors leave storage accounting unchanged. The server counts each completed command separately. See the [batch and response design](docs/architecture.md#phase-5b-multi-key-commands-and-conditional-writes).
 
 A valid frame with a command error gets one bounded `-ERR` reply. The connection stays open. A malformed, oversized or truncated input frame ends that connection after a best-effort error. An incomplete command never executes. A completed mutation can survive a failed reply write. See [ownership and failure boundaries](docs/architecture.md#phase-5a-core-database-commands).
 
@@ -126,7 +159,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Bounded property and differential testing of the protocol library
 - [x] RESP2 over TCP with PING, ECHO, persistent connections and pipelining
 - [ ] Concurrent client connections with Tokio
-- [ ] Redis CLI compatibility
+- [x] Independent RESP2 checks with redis-py and server statistics through INFO
+- [ ] Verify the supported subset with redis-cli
 - [x] Standalone in-memory storage with binary keys and string values
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [x] Per-store memory and mutation statistics with constant-time snapshots
@@ -241,7 +275,7 @@ fn main() {
 
 Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. Reads leave counters untouched. The four lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
 
-Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. There is no network-level `INFO` or `MEMORY` command. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
+Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. Use `INFO MEMORY` for the available measurements. The separate `MEMORY` command is unsupported. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
 
 ## Storage performance
 
@@ -368,7 +402,7 @@ FerrumDB v0.1.0
 Listening on 127.0.0.1:6380
 ```
 
-Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
+Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
 
 ## Try the server
 
@@ -381,7 +415,7 @@ python examples/database_client.py
 
 The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
-The [database client](examples/database_client.py) records the starting DBSIZE, then checks repeated binary and UTF-8 appends, byte lengths, empty strings and arithmetic on appended digits. It verifies appended data, MSET results and a negative counter after reconnecting. It pipelines all four integer commands and checks GET and MGET, signed operands, overflow, invalid numbers and recovery. It also verifies bounded arrays, binary and empty values, duplicate positions, conditional writes, invalid batches and unsupported options. It checks a unique key prefix before writing, removes its own keys and verifies that DBSIZE returns to the baseline. Other clients changing the key count between connections can affect this check. Each client exits with a nonzero status on a mismatch.
+The [database client](examples/database_client.py) prints INFO before insertion, MEMORY and KEYSPACE after writes, STATS and filtered sections after a pipeline, and MEMORY after cleanup. It records the starting DBSIZE, then checks repeated binary and UTF-8 appends, byte lengths, empty strings and arithmetic on appended digits. It verifies appended data, MSET results and a negative counter after reconnecting. It pipelines all four integer commands and checks GET and MGET, signed operands, overflow, invalid numbers and recovery. It also verifies bounded arrays, binary and empty values, duplicate positions, conditional writes, invalid batches and unsupported options. It checks a unique key prefix before writing, removes its own keys and verifies that DBSIZE returns to the baseline. Other clients changing the key count between connections can affect this check. Each client exits with a nonzero status on a mismatch.
 
 If `redis-cli` is installed and supports `-2`, try these RESP2 commands against a fresh local FerrumDB process. Each invocation opens its own connection.
 
@@ -401,7 +435,22 @@ redis-cli -2 -h 127.0.0.1 -p 6380 SET demo:a 10 XX
 redis-cli -2 -h 127.0.0.1 -p 6380 DEL demo:a demo:b
 ```
 
-Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply for the first eight calls. The remaining five return `OK`, `["1", "2", nil]`, a null reply, `OK` and `2`. These examples describe the supported commands. Independent Redis client interoperability remains unverified. Clients that require additional initialization commands may fail.
+Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply for the first eight calls. The remaining five return `OK`, `["1", "2", nil]`, a null reply, `OK` and `2`. These redis-cli examples are provided for manual checks. This environment had redis-py available through an isolated installation and no redis-cli executable.
+
+### Independent client verification
+
+The optional [redis-py check](tests/redis_interop.py) launches its own release executable on a system-assigned loopback port, exercises all 16 commands and stops the process. It requires no separately running Redis instance. Run from the repository root in PowerShell.
+
+~~~powershell
+cargo build --release
+python -m venv target/interop-env
+.\target\interop-env\Scripts\python.exe -m pip --require-virtualenv install redis==8.2.1
+.\target\interop-env\Scripts\python.exe -B tests/redis_interop.py
+~~~
+
+On Linux or macOS use `target/interop-env/bin/python` for the last two commands. The optional package stays under Git-ignored `target/`. The server and standard-library demos have no Python package dependency.
+
+The verified configuration uses `protocol=2`, `db=0`, `driver_info=None`, one connection at a time and `pipeline(transaction=False)`. Default driver metadata caused two optional CLIENT SETINFO errors on connection. The client ignored them and continued. See the [compatibility matrix](docs/compatibility.md) for tested syntax and known gaps.
 
 ## Development checks
 
@@ -483,6 +532,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

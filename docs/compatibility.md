@@ -1,0 +1,49 @@
+# FerrumDB Redis compatibility
+
+FerrumDB 0.1.0 implements a subset of Redis operations over RESP2. The results below cover the current sequential, in-memory server on loopback. This is an educational project with no production readiness claim.
+
+## Command matrix
+
+**Passed** means the [independent client test](../tests/redis_interop.py) sent that command to a local FerrumDB executable with redis-py 8.2.1 in RESP2 mode and checked the indicated behavior. Rust tests cover additional boundaries. Coverage is limited to the listed examples and client version.
+
+All commands require a nonempty RESP2 array of bulk strings. Command names and supported options use ASCII case-insensitive matching. Keys are case-sensitive raw bytes. FerrumDB supports string values and one database, db0. A dash in the options column means no optional arguments are accepted.
+
+| Supported syntax | RESP2 success reply | Options or variations | Restrictions and known differences | Independent check |
+| --- | --- | --- | --- | --- |
+| `PING [message]` | Simple PONG or bulk message | One optional message | No subscription mode | Passed PONG. Message covered by Rust and socket demo |
+| `ECHO message` | Bulk string | — | Exactly one bulk message | Passed binary echo |
+| `SET key value [NX or XX]` | Simple OK or null bulk on unmet condition | NX or XX, one suffix | No GET, expiration, KEEPTTL or other modifiers. 16 MiB per value | Passed plain, NX and XX including rejected writes |
+| `GET key` | Bulk value or null bulk | — | No other value types | Passed missing, UTF-8 and binary reads |
+| `DEL key [key ...]` | Integer removal count | Multiple keys | Duplicate keys remove once. No asynchronous deletion | Passed multiple keys and a miss |
+| `EXISTS key [key ...]` | Integer count of present occurrences | Multiple keys | Duplicate hits count separately | Passed duplicate and missing keys |
+| `MSET key value [key value ...]` | Simple OK | Multiple complete pairs | Entire batch validated before writing. Last repeated key wins. No MSETNX | Passed multiple pairs including an empty value |
+| `MGET key [key ...]` | Ordered bulk or null array | Multiple keys and repeats | Local 32 MiB encoded reply budget | Passed ordered hits, duplicates, empty and missing values |
+| `INCR key` | Integer result | — | Canonical signed 64-bit integers only | Passed increment, invalid data and overflow recovery |
+| `DECR key` | Integer result | — | Checked signed 64-bit subtraction | Passed decrement |
+| `INCRBY key increment` | Integer result | Signed decimal operand | No floating point, plus signs or leading zeros | Passed negative increment |
+| `DECRBY key decrement` | Integer result | Signed decimal operand | Rejects the minimum signed operand before storage access | Passed negative decrement. Rust tests cover the minimum |
+| `APPEND key value` | Integer byte length | Empty suffix allowed | Rejects a resulting string over 16 MiB | Passed binary append |
+| `STRLEN key` | Integer byte length | — | Missing and empty both return zero | Passed multibyte UTF-8 |
+| `DBSIZE` | Integer distinct key count | — | db0 only. No SELECT | Passed populated and empty counts |
+| `INFO [section ...]` | Bulk text with CRLF delimiters | SERVER, MEMORY, STATS, KEYSPACE, DEFAULT, ALL, EVERYTHING, multiple selectors | Four sections only. Unknown names ignored. No fabricated Redis version or process memory fields | Passed parsed values, filters, aliases, empty and populated keyspace |
+
+## Protocol and limits
+
+- Ordered pipelines are supported. Each completed request gets one response. Use `transaction=False`. Transactions and rollback are unavailable.
+- Incoming bulk strings are capped at 16 MiB and complete requests at 32 MiB. The [decoder limits](architecture.md#decoder-limits) also bound lines, arrays, nesting and node count.
+- The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
+- A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
+- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. Expiration fields are always zero. [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, expiration, eviction, persistence, replication and concurrent client handling are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+
+## Reproduce the independent check
+
+Use the [isolated environment instructions](../README.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 16 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
+
+Use `redis.Redis(host="127.0.0.1", port=port, db=0, protocol=2, driver_info=None, decode_responses=False, max_connections=1)` with the verified redis-py version. A single connection per pool and explicit context closure matter because an idle client can block the next one. A non-transactional pipeline returned `[True, 42, b"42", 7, 7, 3]` after SET, INCR, GET, APPEND, STRLEN and DBSIZE.
+
+### Initialization behavior
+
+With `protocol=2` and `driver_info=None` the first INFO saw zero earlier commands. With the same protocol and default driver metadata, redis-py attempted two optional CLIENT SETINFO calls for the library name and version. FerrumDB recorded two command errors. The client ignored the failures and PING succeeded, consistent with the [Redis CLIENT SETINFO guidance](https://redis.io/docs/latest/commands/client-setinfo/).
+
+The explicit CLIENT SETINFO and HELLO 2 probes both returned unknown-command errors. PING succeeded again. Clients requiring any of these handshakes may fail. The independent results cover redis-py 8.2.1. The redis-cli executable was unavailable for this verification.

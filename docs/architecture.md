@@ -1,5 +1,67 @@
 # FerrumDB architecture
 
+## Phase 5E server observability
+
+FerrumDB exposes a subset of [Redis INFO](https://redis.io/docs/latest/commands/info/) using the same RESP2 bulk-string framing as GET. The [compatibility matrix](compatibility.md) lists the supported syntax and independent client results.
+
+### Runtime ownership and timing
+
+Each call to [server::serve](../src/server.rs) creates one [Runtime](../src/runtime.rs) and one Store before asking for the first connection. Both live through all accepted connections and disappear together on shutdown. Every server instance starts with fresh counters. Runtime owns the monotonic start instant, current local TCP port and event counters. Storage owns all key data and mutation statistics. The protocol decoder owns only the current connection's framing state.
+
+The listener binds to loopback. The default is port 6380. With `--port 0` the OS assigns an available port and the executable prints the bound address. The iterator-based server obtains the actual local port from the accepted stream. If the OS cannot supply a local address, INFO omits that field. `Instant` measures elapsed whole seconds from the start of the serve loop, including idle time before the first accept. Days are complete 86,400-second intervals from the same sample. Cargo supplies `ferrumdb_version`. `usize::BITS` and `std::env::consts::OS` report target pointer width and OS. There is no simulated Redis version.
+
+The public `command::execute(request, &mut store)` remains available. Direct callers have no live server context, so INFO includes build and storage data and omits uptime, port and network counters. TCP dispatch calls the crate-private `execute_with_runtime` with an immutable runtime borrow. This prevents formatting code from changing the counters. One detached `StorageStats` snapshot supplies memory, keyspace and mutation fields.
+
+### When counters advance
+
+| Event or field | Definition |
+| --- | --- |
+| `total_connections_received` | Streams successfully yielded by the accept loop, including the current connection and clients that send no command. Skipped accept errors do not count. |
+| `total_commands_processed` | Complete top-level RESP2 frames dispatched and finished, including wrong shapes, unsupported commands and other command errors. A pipeline contributes once per completed frame. |
+| `ferrumdb_commands_succeeded` | Completed requests returning any non-error frame, including reads, nil results, rejected NX or XX conditions, and INFO. |
+| `ferrumdb_command_errors` | Complete requests returning a command error frame. Includes invalid arity, shape, command name, numeric input and policy violations. |
+| `ferrumdb_protocol_errors` | One event on a terminal decoder error or EOF with a partial frame. These inputs never enter the command counters. Clean disconnects, accept failures and socket I/O failures do not count. |
+| `ferrumdb_successful_writes` | Applied key writes, including each MSET pair, identical overwrites, zero arithmetic adjustments and empty appends. |
+| `ferrumdb_successful_deletions` | Keys actually removed. A second DEL of an absent key adds zero. |
+| `ferrumdb_successful_mutations` | Saturating sum of successful writes and deletions. This counts key-level events. A single command can cause many events. |
+| `ferrumdb_failed_mutations` | Storage operations that returned a storage error, such as overflow or nonnumeric stored bytes. Validation failures before storage leave it unchanged. |
+| `ferrumdb_rejected_conditional_writes` | SET NX or XX where the precondition was false. These return a null bulk and count as successful command executions. |
+
+The server records a decoded command's outcome **after dispatch and before writing the reply**. INFO sees all earlier completed commands and excludes itself until it returns. The first INFO on a fresh server therefore sees one connection and zero processed commands. The next sees one processed command. A failed socket write cannot remove a completed mutation or double count it as a command error. Before saturation, processed equals succeeded plus command errors. Each event count saturates independently at `u64::MAX`.
+
+For example, `INCR k` on `abc` adds a command error and a failed mutation. `INCRBY k 01` fails operand validation and adds only a command error. An HTTP-style request fails decoding and adds only a protocol error. A pipelined command after malformed framing is never resynchronized.
+
+### INFO selection and wire format
+
+The [formatter](../src/command/info.rs) matches the bulk section arguments as ASCII case-insensitive byte slices. The dispatcher checks every argument type first, even after an ALL selector. Four flags record the union of requested sections. Unknown names, including binary data, never appear in the result. No arguments, DEFAULT, ALL and EVERYTHING all select the four available sections. Unsupported-only requests produce `$0\r\n\r\n`.
+
+The fixed output order is Server, Memory, Stats and Keyspace. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 shows the distinct key count and zero expiration metrics. There is no TTL implementation.
+
+`std::fmt::Write` appends fields into one String. `into_bytes` transfers that allocation into the bulk frame. The encoder then writes the response to its reusable connection buffer. Selection costs O(S) for S section arguments. Request decoding also processes the incoming bytes. Formatting costs O(B) time and space for B report bytes. The fixed field set and bounded numeric widths bound B independently of stored keys, payload lengths and repeated selectors. The storage snapshot and key count take O(1) time and space. No keys or payloads are traversed.
+
+### INFO MEMORY fields
+
+Each row has an exact integer byte measurement and a display companion with `_human` in place of `_bytes`. Display values use bytes or binary units such as KiB and MiB, rounded to two decimals when scaled.
+
+| Exact field | Source or meaning |
+| --- | --- |
+| `ferrumdb_key_bytes` | Sum of stored key lengths |
+| `ferrumdb_value_bytes` | Sum of stored value lengths |
+| `ferrumdb_dataset_bytes` | Current logical key and value bytes |
+| `ferrumdb_key_capacity_bytes` | Sum of retained key vector capacities |
+| `ferrumdb_value_capacity_bytes` | Sum of retained value vector capacities |
+| `ferrumdb_buffer_capacity_bytes` | Combined key and value buffer capacities including unused space |
+| `ferrumdb_peak_dataset_bytes` | Highest completed logical dataset size since this store started |
+| `ferrumdb_max_string_bytes` | Current 16 MiB ceiling per stored string through commands |
+
+For example, one demonstration held 259 key bytes and 20 value bytes. Its 279 logical bytes occupied buffers with 303 bytes of combined capacity. Cleanup reduced both live totals to zero and left a 351-byte logical peak from later writes. Capacity can vary with allocation history. These fields exclude the map, allocator bookkeeping and connection buffers. FerrumDB has no process RSS, fragmentation or allocator measurements. See [accounting details](#phase-4c-memory-accounting).
+
+### Verification and future concurrency
+
+[Unit tests](../src/command/tests/info.rs) check exact bytes, filtering, binary inputs and unchanged storage counters. Runtime tests advance a supplied Instant without sleeping. [TCP tests](../tests/tcp_server.rs) cover ephemeral ports, ordered snapshots, failed reply writes, protocol failures and reconnects. The [optional independent client](../tests/redis_interop.py) checks parsed fields through redis-py and reports optional initialization failures separately.
+
+The sequential server needs no locks or atomics. A future concurrent implementation can keep immutable start metadata shared, give each connection its own decoder and collect runtime counters through synchronized updates. It must define a consistent snapshot boundary between command outcomes and storage changes, then release shared access before formatting or blocking socket I/O. Independently read atomics would not guarantee such a snapshot.
+
 ## Phase 5D strings and database size
 
 The [dispatcher](../src/command.rs) continues to accept an owned request and one `&mut Store`. It validates bulk arguments before routing string work to the [string handlers](../src/command/strings.rs). DBSIZE stays in the dispatcher and shares checked key-count conversion with DEL and EXISTS. The three commands return RESP2 integers using checked `usize` to `i64` conversion.
@@ -139,7 +201,7 @@ The demonstration reader uses a buffered socket and a fresh wire and node budget
 
 ## Phase 5A core database commands
 
-The executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. The store lives until that invocation returns. Each accepted connection temporarily borrows it as `&mut Store`. A disconnect drops the socket, decoder and buffers. The next connection borrows the same store. Separate invocations own independent databases, and a restart begins empty.
+By default the executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. The store lives until that invocation returns. Each accepted connection temporarily borrows it as `&mut Store`. A disconnect drops the socket, decoder and buffers. The next connection borrows the same store. Separate invocations own independent databases, and a restart begins empty.
 
 ```mermaid
 flowchart TD
@@ -261,7 +323,7 @@ Snapshots take O(1) time and space without allocation. Each individual mutation 
 
 On the tested x86-64 Windows build, `size_of` measured 72 bytes for accounting (five `usize` and four `u64` fields), 48 bytes for the map field, 120 bytes for `Store` and 88 bytes for a separate snapshot. These are inline sizes for this target. Logical bytes and buffer capacities exclude map buckets, allocator metadata, fragmentation, stack usage and process RSS.
 
-The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. The TCP server has no `INFO` or `MEMORY` command.
+The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. Use `INFO MEMORY` to observe these measurements. The separate `MEMORY` command is unsupported.
 
 ## Phase 4B extended storage
 
@@ -359,10 +421,10 @@ FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/referen
 ### Connection lifecycle
 
 1. `src/main.rs` prints the version banner. `--version` exits immediately. Otherwise the process binds the listener and prints the address only on success. A bind failure reports the address and OS error.
-2. `server::serve` creates the database and accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
+2. `server::serve` creates the database and runtime counters and accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
 3. `handle_connection` creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
 4. Each successful feed advances the borrowed slice by exactly the consumed count. A zero or out-of-range count ends the connection defensively. A partial request stays in the decoder, even across a split CRLF or binary payload.
-5. For each completed frame, `command::execute` returns a reply. The server clears the output vector, encodes the reply and calls `write_all` before feeding any remaining suffix. Pipelined commands therefore receive replies in order with at most one reply pending. A partial second request never delays a complete first reply.
+5. For each completed frame, `command::execute_with_runtime` returns a reply. The server records the outcome, clears the output vector, encodes the reply and calls `write_all` before feeding any remaining suffix. Pipelined commands therefore receive replies in order with at most one reply pending. A partial second request never delays a complete first reply.
 6. A zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state, then the listener continues.
 
 ### Commands and failure handling
@@ -548,6 +610,7 @@ ferrumdb/
 ├── src/
 │   ├── main.rs
 │   ├── lib.rs
+│   ├── runtime.rs
 │   ├── config.rs
 │   ├── server/
 │   ├── protocol/
@@ -559,11 +622,13 @@ ferrumdb/
 │   │   └── encoder.rs
 │   ├── command.rs
 │   ├── command/
+│   │   ├── info.rs
 │   │   ├── integers.rs
 │   │   ├── strings.rs
 │   │   ├── tests.rs
 │   │   └── tests/
 │   │       ├── batches.rs
+│   │       ├── info.rs
 │   │       ├── integers.rs
 │   │       └── strings_and_size.rs
 │   ├── storage.rs
@@ -576,6 +641,7 @@ ferrumdb/
 │   └── replication/
 ├── tests/
 │   ├── command_properties.rs
+│   ├── redis_interop.py
 │   ├── resp2_decoder.rs
 │   ├── resp2_incremental.rs
 │   ├── resp2_encoder.rs
@@ -596,6 +662,7 @@ ferrumdb/
 │   └── results/storage_baseline.csv
 ├── docs/
 │   ├── benchmarks.md
+│   ├── compatibility.md
 │   └── architecture.md
 ├── .gitignore
 ├── Cargo.lock
