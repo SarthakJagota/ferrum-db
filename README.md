@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 5B** adds ordered MSET and MGET batches and conditional SET writes. The server supports eight RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 5C** adds checked integer counters with `INCR`, `DECR`, `INCRBY` and `DECRBY`. The server supports twelve RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## Supported commands
 
@@ -23,12 +23,35 @@ Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. K
 | SET when the condition fails | `SET user Amy NX` | `$-1\r\n` |
 | [MSET](https://redis.io/docs/latest/commands/mset/) writes complete pairs | `MSET a 1 b 2 a 3` | `+OK\r\n` |
 | [MGET](https://redis.io/docs/latest/commands/mget/) reads in request order | `MGET a missing b a` | `*4\r\n$1\r\n3\r\n$-1\r\n$1\r\n2\r\n$1\r\n3\r\n` |
+| [INCR](https://redis.io/docs/latest/commands/incr/) `key` | `INCR counter` | `:1\r\n` |
+| [DECR](https://redis.io/docs/latest/commands/decr/) `key` | `DECR counter` | `:0\r\n` |
+| [INCRBY](https://redis.io/docs/latest/commands/incrby/) `key increment` | `INCRBY counter -5` | `:-5\r\n` |
+| [DECRBY](https://redis.io/docs/latest/commands/decrby/) `key decrement` | `DECRBY counter -7` | `:2\r\n` |
+| GET after arithmetic | `GET counter` | `$1\r\n2\r\n` |
+| MGET after arithmetic | `MGET counter missing` | `*2\r\n$1\r\n2\r\n$-1\r\n` |
 
 An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n` on GET or in an MGET position. DEL, EXISTS and MGET each require at least one key.
 
 - `SET key value` accepts one optional suffix, `NX` for absent keys or `XX` for existing keys. Options are ASCII case-insensitive. `SET k NX` stores the literal bytes `NX`. A failed condition preserves the value and records one rejection. An unknown, repeated or conflicting option produces `-ERR syntax error\r\n` without changing any counters. Expiry options, GET and KEEPTTL are unsupported.
 - `MSET key value [key value ...]` validates the entire batch before one exclusive store call. Later pairs win for repeated keys. Every pair counts as a write and the logical peak uses the completed state. No other command can observe an intermediate state. Data remains volatile.
 - `MGET key [key ...]` preserves every position, including repeats. FerrumDB caps each **encoded MGET reply at 32 MiB**, independently of the input frame limit. The server checks borrowed lengths and all RESP2 framing before copying payloads. Excess yields only `-ERR response exceeds configured limit\r\n` and the connection stays open. This local policy limits wire bytes. Stored data, response frames and network buffers can coexist in memory.
+
+### Integer counters
+
+A missing key starts at zero. On a fresh key, `DECR visits` returns `:-1\r\n`. Next, `INCRBY visits 5` returns `:4\r\n`. Each success stores canonical decimal bytes, so `GET` and `MGET` return bulk strings. A negative decrement increases the counter. A zero operand still writes the result and creates a missing key.
+
+Send each operand as a bulk string. Both operands and stored values must match `0` or `-?[1-9][0-9]*` in ASCII and fall within `-9223372036854775808` through `9223372036854775807`. Empty strings, `+1`, `01`, `-0`, whitespace, fractions, exponents and binary junk fail validation. The rules apply when doing arithmetic. SET can still store any bytes.
+
+| Example | Exact reply |
+| --- | --- |
+| `INCRBY visits 01` or `INCR` on nonnumeric data | `-ERR value is not an integer or out of range\r\n` |
+| `INCR` on `9223372036854775807` | `-ERR increment or decrement would overflow\r\n` |
+| `DECRBY visits -9223372036854775808` | `-ERR decrement would overflow\r\n` |
+| `INCR` without a key | `-ERR wrong number of arguments for 'incr' command\r\n` |
+
+[Redis rejects the minimum decrement](https://github.com/redis/redis/blob/unstable/src/t_string.c) before accessing the key because negating it would overflow. FerrumDB applies this rule even to a stored `-1`. `INCRBY` accepts that same minimum operand when the result fits. The direct storage API uses checked subtraction and can subtract the minimum from itself.
+
+The sequential server performs each read, check and write under one exclusive store borrow. A successful update counts one write and updates retained bytes, capacities and the logical peak. Errors leave data unchanged and the connection usable. Invalid operands, types and arities leave all statistics unchanged. An invalid stored integer or an out-of-range result counts one failed mutation. See the [integer command design](docs/architecture.md#phase-5c-integer-commands).
 
 ### Pipeline example
 
@@ -72,6 +95,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Reproducible in-process storage benchmarks and a measured baseline
 - [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
 - [x] Network MSET, bounded MGET and SET with NX or XX
+- [x] Network INCR, DECR, INCRBY and DECRBY with checked signed arithmetic
 - [ ] Add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -318,7 +342,7 @@ python examples/database_client.py
 
 The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
-The [database client](examples/database_client.py) checks MSET across a reconnect and parses bounded RESP2 arrays. Its pipeline verifies ordered MGET, binary and empty values, duplicate positions, NX and XX outcomes, and recovery after an invalid batch and an unsupported option. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
+The [database client](examples/database_client.py) checks MSET and a negative counter across a reconnect. It pipelines all four integer commands and checks GET and MGET, signed operands, overflow, invalid numbers and recovery. It also verifies bounded arrays, binary and empty values, duplicate positions, conditional writes, invalid batches and unsupported options. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
 
 If `redis-cli` is installed and supports `-2`, try these RESP2 commands against a fresh local FerrumDB process. Each invocation opens its own connection.
 
@@ -355,7 +379,7 @@ Run `cargo test --lib command::tests` to check dispatch without sockets or `carg
 
 ### Command properties
 
-`cargo test --test command_properties` checks fragmented pipelines against sequential execution and an independent four-slot model. Other properties cover ordered batches, NX and XX membership, and invalid MSET and DEL requests. A sixth property in the command unit tests compares the predicted MGET size with actual encoded bytes. Run `python -B tests/test_database_client.py` for the demonstration parser checks. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
+`cargo test --test command_properties` checks fragmented pipelines against sequential execution and an independent four-slot model. The seven integration properties include signed arithmetic against an independent `i128` model, operand rejection, ordered batches, NX and XX membership, and invalid MSET and DEL requests. An additional property in the command unit tests compares the predicted MGET size with actual encoded bytes. Run `python -B tests/test_database_client.py` for the demonstration parser checks. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
 
 ```powershell
 $env:PROPTEST_RNG_SEED = '271828'
@@ -419,6 +443,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX and SET options beyond NX and XX are unsupported.
+FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT, APPEND, STRLEN and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

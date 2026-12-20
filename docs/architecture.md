@@ -1,5 +1,45 @@
 # FerrumDB architecture
 
+## Phase 5C integer commands
+
+The [dispatcher](../src/command.rs) validates the array, command name and bulk-string arguments. The [integer handler](../src/command/integers.rs) identifies the command case-insensitively and checks its exact arity before reading an operand. It moves the binary key vector into a single storage call. A successful result becomes `Frame::Integer(i64)`. Subsequent GET and MGET requests read the stored decimal bytes as bulk strings.
+
+| Syntax | Store method | Example on a fresh key | Wire reply |
+| --- | --- | --- | --- |
+| [INCR](https://redis.io/docs/latest/commands/incr/) `key` | `incr` | `INCR a` | `:1\r\n` |
+| [DECR](https://redis.io/docs/latest/commands/decr/) `key` | `decr` | `DECR b` | `:-1\r\n` |
+| [INCRBY](https://redis.io/docs/latest/commands/incrby/) `key increment` | `incr_by` | `INCRBY c -7` | `:-7\r\n` |
+| [DECRBY](https://redis.io/docs/latest/commands/decrby/) `key decrement` | `decr_by` | `DECRBY d -7` | `:7\r\n` |
+
+### Validation and compatibility
+
+Both layers use the [same crate-private parser](../src/storage/strings.rs). It accepts the ASCII byte sequence `0` or an optional minus followed by a digit 1–9 and then zero or more digits 0–9. The signed range is `-9223372036854775808` through `9223372036854775807`. An input longer than 20 bytes or with an invalid prefix fails immediately. `from_utf8` borrows the remaining candidate as a string slice and `parse::<i64>` checks all digits and range without allocating a temporary string. This follows the canonical format in Redis's [string2ll](https://github.com/redis/redis/blob/unstable/src/util.c). The RESP2 decoder still handles integer frames separately. An integer frame in an argument position fails the bulk-string check.
+
+Redis's [decrbyCommand](https://github.com/redis/redis/blob/unstable/src/t_string.c) validates the operand and rejects the minimum signed value before negating the decrement for addition. That negation would exceed `i64::MAX`. The handler reproduces the rejection **before storage access**, including for a missing key or a nonnumeric value. After either `SET k -1` or `SET k -9223372036854775808`, `DECRBY k -9223372036854775808` leaves the original bytes intact. Direct `Store::decr_by` uses `checked_sub`, which produces the representable results `i64::MAX` and `0` respectively. `INCRBY` can use the full signed range.
+
+| Failure | Exact response | Storage effect |
+| --- | --- | --- |
+| Non-bulk key or operand | `-ERR arguments must be bulk strings\r\n` | None |
+| Wrong arity, using the lowercase command name | `-ERR wrong number of arguments for 'incr' command\r\n` | None |
+| Malformed or out-of-range operand | `-ERR value is not an integer or out of range\r\n` | None |
+| DECRBY minimum operand | `-ERR decrement would overflow\r\n` | None |
+| Malformed or out-of-range stored bytes | `-ERR value is not an integer or out of range\r\n` | One failed mutation |
+| Addition or subtraction outside the signed range | `-ERR increment or decrement would overflow\r\n` | One failed mutation |
+
+### Atomicity and accounting
+
+The sequential server lends the handler exclusive access through `&mut Store`. The [storage helper](#arithmetic-and-append) uses one map entry for the entire read, validation, checked calculation and replacement. A vacant entry supplies zero without installing a placeholder. No other command can observe a partial update. The owned reply lets the borrow end before encoding and socket I/O. Future concurrent handlers must synchronize that entire operation. Today one blocking client can delay every other client. The store is volatile and has no recovery log. A lost reply may follow a completed increment, so retrying it can apply the change twice.
+
+Each success, including an adjustment of zero, installs canonical decimal bytes, updates actual vector capacities and logical lengths, counts one successful write and observes the post-write peak. Storage errors preserve all keys, payloads, retained buffer capacities, logical totals and peak. The map can reserve buckets separately during entry lookup. A command validation error preserves every statistic. The command layer owns no counters.
+
+### Integer verification
+
+[Command tests](../src/command/tests/integers.rs) check exact bytes and snapshots before and after errors. [TCP tests](../tests/tcp_server.rs) cover one-byte writes, binary keys, reconnects, both arithmetic pipelines and recovery. For example, `INCR` at the maximum returns an error, a pipelined GET still returns `9223372036854775807` and DECR then succeeds.
+
+The [command model](../tests/command_properties.rs) parses into `i128`, checks the signed 64-bit range and compares the formatted result with the input to decide whether it was canonical. It models the minimum-decrement restriction separately, adds a signed delta in `i128` and checks the result range before updating the reference slot. The mixed pipeline compares replies, contents and accounting after each step. Two focused properties check signed updates and operand rejection. See [reproducible test commands](../README.md#command-properties).
+
+Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks a counter across two connections, verifies arithmetic and bulk reads, recovers from errors and removes its temporary keys. See the [client instructions](../README.md#try-the-server) for the RESP2 smoke test and current interoperability limits.
+
 ## Phase 5B multi-key commands and conditional writes
 
 The [dispatcher](../src/command.rs) still accepts an owned `Frame` and an exclusive `&mut Store`. It checks the array shape and command name. DEL, EXISTS and MGET share a complete validation pass that borrows every key as a byte slice. The other commands pass a bulk-only check before execution. [String handlers](../src/command/strings.rs) own option parsing, pair construction and reply construction. Only command names and option tokens undergo ASCII case folding. The TCP layer still writes one complete reply at a time.
@@ -78,7 +118,7 @@ flowchart TD
 
 ### Execution and ownership
 
-`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Command names and the NX and XX option tokens use ASCII case folding. Arbitrary binary keys and values never pass through a text conversion. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
+`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Command names and the NX and XX option tokens use ASCII case folding. Keys stay binary. Only integer operations interpret stored bytes as decimal text. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
 
 | Request | Storage interaction | Response |
 | --- | --- | --- |
@@ -92,20 +132,20 @@ For DEL, EXISTS and MGET, the dispatcher builds a temporary vector of borrowed b
 
 The borrow ends before encoding and socket I/O. A GET hit pays O(value length) for its owned response, then the encoder writes the payload into the reusable output buffer. At that point the stored value, response and encoded bytes can coexist. A future borrowed encoding path could avoid the intermediate clone if it finishes before blocking I/O. The [Phase 4D measurements](benchmarks.md) distinguish borrowed lookups from explicit copies. They exclude networking.
 
-SET, MSET and DEL update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
+SET, MSET, DEL and integer operations update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
 
 ### Ordering and failures
 
 A single write containing `SET user Sarthak`, `GET user`, `EXISTS user`, `DEL user`, `GET user` as five RESP2 arrays yields `+OK\r\n$7\r\nSarthak\r\n:1\r\n:1\r\n$-1\r\n`. Each complete command sees all previous successful mutations. The decoder continues with unconsumed bytes after the reply is written. A pipeline has no transaction or rollback semantics.
 
-A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed SET, MSET or DEL remains effective if the peer disconnects before receiving its reply.
+A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
 Only one client runs at a time. The server needs no global state or synchronization. Future concurrent handlers can keep their own decoders and limit shared database access to synchronous command execution. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction or enforced dataset memory budget. SET supports only NX and XX options.
 
 ### Verification
 
 - `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
-- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Four focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence and the conditional-write membership rule.
+- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Six focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence, the conditional-write membership rule, signed arithmetic and invalid operands.
 - `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race.
 - [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
 
@@ -168,7 +208,7 @@ The measurements provide no enforcement. Configurable memory limits and eviction
 
 ## Phase 4B extended storage
 
-The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. The TCP dispatcher exposes a [subset of these methods](#phase-5a-core-database-commands). The [library examples](../README.md#extended-storage-operations) run without a server.
+The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. The TCP dispatcher exposes a [subset of these methods](../README.md#supported-commands). The [library examples](../README.md#extended-storage-operations) run without a server.
 
 ### Conditions and batches
 
@@ -462,9 +502,12 @@ ferrumdb/
 │   │   └── encoder.rs
 │   ├── command.rs
 │   ├── command/
+│   │   ├── integers.rs
 │   │   ├── strings.rs
 │   │   ├── tests.rs
-│   │   └── tests/batches.rs
+│   │   └── tests/
+│   │       ├── batches.rs
+│   │       └── integers.rs
 │   ├── storage.rs
 │   ├── storage/
 │   │   ├── stats.rs
