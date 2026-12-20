@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 5C** adds checked integer counters with `INCR`, `DECR`, `INCRBY` and `DECRBY`. The server supports twelve RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 5D** adds `APPEND`, `STRLEN`, `DBSIZE` and a 16 MiB limit per stored string. The server supports fifteen RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## Supported commands
 
@@ -29,12 +29,50 @@ Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. K
 | [DECRBY](https://redis.io/docs/latest/commands/decrby/) `key decrement` | `DECRBY counter -7` | `:2\r\n` |
 | GET after arithmetic | `GET counter` | `$1\r\n2\r\n` |
 | MGET after arithmetic | `MGET counter missing` | `*2\r\n$1\r\n2\r\n$-1\r\n` |
+| [APPEND](https://redis.io/docs/latest/commands/append/) `key value` | `APPEND language Rust` | `:4\r\n` |
+| [STRLEN](https://redis.io/docs/latest/commands/strlen/) `key` | `STRLEN language` | `:4\r\n` |
+| [DBSIZE](https://redis.io/docs/latest/commands/dbsize/) | `DBSIZE` | `:5\r\n` |
 
 An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n` on GET or in an MGET position. DEL, EXISTS and MGET each require at least one key.
 
 - `SET key value` accepts one optional suffix, `NX` for absent keys or `XX` for existing keys. Options are ASCII case-insensitive. `SET k NX` stores the literal bytes `NX`. A failed condition preserves the value and records one rejection. An unknown, repeated or conflicting option produces `-ERR syntax error\r\n` without changing any counters. Expiry options, GET and KEEPTTL are unsupported.
 - `MSET key value [key value ...]` validates the entire batch before one exclusive store call. Later pairs win for repeated keys. Every pair counts as a write and the logical peak uses the completed state. No other command can observe an intermediate state. Data remains volatile.
 - `MGET key [key ...]` preserves every position, including repeats. FerrumDB caps each **encoded MGET reply at 32 MiB**, independently of the input frame limit. The server checks borrowed lengths and all RESP2 framing before copying payloads. Excess yields only `-ERR response exceeds configured limit\r\n` and the connection stays open. This local policy limits wire bytes. Stored data, response frames and network buffers can coexist in memory.
+
+### Strings and database size
+
+`APPEND key value` concatenates raw bytes. A missing key takes the supplied value, even when it is empty. Appending an empty suffix to an existing string preserves its bytes. Every successful append counts as one write. `STRLEN key` returns the byte length. An empty string and a missing key both return zero, and only the empty string contributes to `DBSIZE`. Both reads preserve all statistics.
+
+Try these operations on a fresh database. Quotation marks below delimit the example payloads.
+
+| Command | Logical reply |
+| --- | --- |
+| `SET name Sarthak` | `OK` |
+| `APPEND name " Jagota"` | `14` |
+| `GET name` | `"Sarthak Jagota"` |
+| `APPEND text "é"` | `2` |
+| `APPEND text "🦀"` | `6` |
+| `STRLEN text` | `6` |
+| `APPEND empty ""` | `0` |
+| `DBSIZE` | `3` |
+
+DBSIZE counts distinct keys in O(1) time. STRLEN reads the vector length after a key lookup. APPEND can reuse spare capacity or allocate a larger buffer and copy the existing payload. The sequential server holds exclusive access through validation and the write. See [ownership and costs](docs/architecture.md#phase-5d-strings-and-database-size).
+
+### String size policy
+
+FerrumDB accepts a stored value of **at most 16 MiB (16,777,216 bytes)** through SET, SET NX, SET XX, MSET and APPEND. This is a FerrumDB policy. It applies to direct command calls and TCP requests. The standalone Store API remains independent.
+
+| Boundary | What it measures | Limit |
+| --- | --- | --- |
+| Incoming bulk string | One decoded payload | 16 MiB |
+| Incoming RESP2 frame | One complete request including framing | 32 MiB |
+| Stored string | Final logical value length including all appends | 16 MiB |
+| Encoded MGET reply | Entire array including framing, repeated values and misses | 32 MiB |
+| Total database memory | All keys, values and associated allocations | No enforced budget |
+
+At the limit, an empty append succeeds. One more byte returns `-ERR string exceeds configured limit\r\n`. The old bytes, retained capacities and counters survive unchanged, and the connection stays open. An oversized incoming bulk declaration fails earlier with a protocol error and closes that connection. The dispatcher validates every MSET value before any write.
+
+Logical dataset bytes count the lengths of keys and values. Retained vector capacities include spare space and can exceed those lengths. A future total memory budget must also address map storage and temporary allocations. See [storage statistics](#storage-statistics).
 
 ### Integer counters
 
@@ -96,6 +134,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
 - [x] Network MSET, bounded MGET and SET with NX or XX
 - [x] Network INCR, DECR, INCRBY and DECRBY with checked signed arithmetic
+- [x] Network APPEND, STRLEN and DBSIZE with a per-string size limit
 - [ ] Add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -342,7 +381,7 @@ python examples/database_client.py
 
 The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
-The [database client](examples/database_client.py) checks MSET and a negative counter across a reconnect. It pipelines all four integer commands and checks GET and MGET, signed operands, overflow, invalid numbers and recovery. It also verifies bounded arrays, binary and empty values, duplicate positions, conditional writes, invalid batches and unsupported options. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
+The [database client](examples/database_client.py) records the starting DBSIZE, then checks repeated binary and UTF-8 appends, byte lengths, empty strings and arithmetic on appended digits. It verifies appended data, MSET results and a negative counter after reconnecting. It pipelines all four integer commands and checks GET and MGET, signed operands, overflow, invalid numbers and recovery. It also verifies bounded arrays, binary and empty values, duplicate positions, conditional writes, invalid batches and unsupported options. It checks a unique key prefix before writing, removes its own keys and verifies that DBSIZE returns to the baseline. Other clients changing the key count between connections can affect this check. Each client exits with a nonzero status on a mismatch.
 
 If `redis-cli` is installed and supports `-2`, try these RESP2 commands against a fresh local FerrumDB process. Each invocation opens its own connection.
 
@@ -379,13 +418,14 @@ Run `cargo test --lib command::tests` to check dispatch without sockets or `carg
 
 ### Command properties
 
-`cargo test --test command_properties` checks fragmented pipelines against sequential execution and an independent four-slot model. The seven integration properties include signed arithmetic against an independent `i128` model, operand rejection, ordered batches, NX and XX membership, and invalid MSET and DEL requests. An additional property in the command unit tests compares the predicted MGET size with actual encoded bytes. Run `python -B tests/test_database_client.py` for the demonstration parser checks. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
+`cargo test --test command_properties` checks fragmented pipelines against sequential execution and an independent four-slot model. The eight integration properties include append-created keys, byte lengths, distinct counts, signed arithmetic against an independent `i128` model, operand rejection, ordered batches, NX and XX membership, and invalid MSET and DEL requests. Two command unit properties check MGET wire sizes and append histories with small limits. Run `python -B tests/test_database_client.py` for the demonstration parser checks. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
 
 ```powershell
 $env:PROPTEST_RNG_SEED = '271828'
 $env:PROPTEST_CASES = '2000'
 cargo test --release --test command_properties
 cargo test --release --lib command::tests::batches::predicted_bulk_array_size_matches_encoding -- --exact
+cargo test --release --lib command::tests::strings_and_size::bounded_appends_match_concatenation_or_preserve_all_state -- --exact
 Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
 ```
 
@@ -443,6 +483,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT, APPEND, STRLEN and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

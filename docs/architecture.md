@@ -1,5 +1,62 @@
 # FerrumDB architecture
 
+## Phase 5D strings and database size
+
+The [dispatcher](../src/command.rs) continues to accept an owned request and one `&mut Store`. It validates bulk arguments before routing string work to the [string handlers](../src/command/strings.rs). DBSIZE stays in the dispatcher and shares checked key-count conversion with DEL and EXISTS. The three commands return RESP2 integers using checked `usize` to `i64` conversion.
+
+| Syntax | Storage call | Semantics |
+| --- | --- | --- |
+| [APPEND](https://redis.io/docs/latest/commands/append/) `key value` | `strlen` followed by `append` on acceptance | Return the new byte length. A missing key starts empty. An empty suffix still creates a missing key and records one write. |
+| [STRLEN](https://redis.io/docs/latest/commands/strlen/) `key` | `strlen` | Return the stored length in bytes, including embedded NUL and CRLF. Both missing and empty return zero. UTF-8 `é` contributes two bytes and `🦀` contributes four. |
+| [DBSIZE](https://redis.io/docs/latest/commands/dbsize/) | `len` | Read the number of distinct keys. Replacing a value, repeated MSET keys and failed conditions cannot inflate this count. |
+
+A new counter and an empty append to different missing keys increase DBSIZE by two. Deleting one of those keys twice reduces the count by one. `STRLEN` and `DBSIZE` leave storage statistics untouched. A wrong argument count returns a bounded error such as `-ERR wrong number of arguments for 'append' command\r\n`. A non-bulk argument retains the standard type error.
+
+### Enforcing a stored value limit
+
+`command::MAX_STRING_SIZE` is a FerrumDB policy tied to `protocol::MAX_BULK_SIZE`. These limits currently share a number and apply at different points.
+
+| Boundary | Scope | Effect of excess |
+| --- | --- | --- |
+| Incoming bulk, 16 MiB | A single payload, including keys and suffixes | Decoder error, connection closes |
+| Incoming frame, 32 MiB | One entire request, including RESP2 framing | Decoder error, connection closes |
+| Stored string, 16 MiB | Each final value written through the dispatcher | Command error, connection remains usable |
+| Encoded MGET response, 32 MiB | Array and bulk headers, nulls, payloads and terminators | [MGET budget error](#mget-response-budget), connection remains usable |
+| Total memory | All keys, values, table storage and transient allocations | No current database-wide enforcement |
+
+1. SET checks the incoming value before evaluating NX or XX. A rejected size never records a conditional rejection. MSET checks each value while preparing pairs, even if a later pair would replace it. One invalid pair discards the pending batch. These checks also cover callers that construct frames directly.
+2. APPEND borrows the key to read the existing length, then uses `checked_add` with the suffix length. Overflow and results above 16,777,216 bytes return `-ERR string exceeds configured limit\r\n`. Exactly that length succeeds. Integer commands format at most 20 bytes, so their results always fit.
+3. A rejected append returns before opening a mutable map entry or reserving space for the combined payload. The decoded input buffers already exist. The stored bytes, key count, logical size, vector capacities, peak, map capacity and mutation counters stay unchanged. The [standalone storage methods](#arithmetic-and-append) retain their original behavior, including the vector length check.
+
+### Ownership, atomicity and allocation
+
+The length lookup and append run in the same synchronous handler under one exclusive store borrow. A valid append costs two key lookups. This keeps the size policy in the command layer and reuses the storage implementation. No other command runs between these calls. A future concurrent server must protect both operations together and release database access before socket I/O. The current server processes one connection at a time. There is no durability or retry protection.
+
+For a missing key, the storage entry takes the owned key and suffix vectors. For an existing key, the stored key keeps its allocation. Storage copies suffix bytes into the value vector, reusing spare capacity when available. Growth can allocate a new buffer and move the old payload. Validation never clones the existing bytes. A successful append updates length and actual capacity deltas, observes the completed logical peak and counts one applied write, including empty appends.
+
+Logical dataset size sums stored key and value lengths. Retained vector capacity includes spare bytes, so a 16 MiB string can own more than 16 MiB of allocation. The [accounting model](#phase-4c-memory-accounting) excludes map buckets, allocator overhead and transient buffers. Future memory enforcement will need to define which costs to charge, including possible overlap between old and new buffers during growth.
+
+### Command costs
+
+Let K be the key length, A the suffix length and L the old payload length. Costs assume ordinary hashing, amortized table growth and already-decoded frames. TCP transfer and decoding also process the incoming bytes.
+
+| Operation | Expected work | Payload allocation |
+| --- | --- | --- |
+| APPEND on a missing key | O(K + 1) | Transfers the owned suffix |
+| APPEND with spare capacity | O(K + A + 1) | Reuses the stored vector |
+| APPEND requiring growth | O(K + L + A + 1) for that operation | May reallocate and copy L bytes |
+| Size rejection | O(K + 1) | No stored buffer growth |
+| STRLEN | O(K + 1) | Reads vector metadata without a payload scan or clone |
+| DBSIZE | O(1) | Reads map length without traversal |
+
+### Verification
+
+[Command tests](../src/command/tests/strings_and_size.rs) cover direct oversized frames, buffer ownership, exact accounting and small-limit histories. The bounded property tries 1–16 suffixes of 0–32 bytes with limits of 0–64 bytes. The [mixed command model](../tests/command_properties.rs) checks four binary key slots against the actual store and compares fragmented pipelines with sequential execution. The largest generated run of 48 consecutive 128-byte appends produces 6,144 bytes.
+
+The [TCP boundary test](../tests/tcp_server.rs) streams a 16 MiB minus one byte prefix in 16 KiB chunks, appends the last byte and checks every byte returned after an oversized append fails. It then pings the server and deletes the key. Another test sends a bulk declaration one byte over the decoder limit and verifies the next connection can read the original data.
+
+Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks the initial key count, verifies appends across connections and removes only its uniquely named keys. The final DBSIZE check assumes other clients leave the database count unchanged. See the [demo instructions](../README.md#try-the-server) and [property test commands](../README.md#command-properties).
+
 ## Phase 5C integer commands
 
 The [dispatcher](../src/command.rs) validates the array, command name and bulk-string arguments. The [integer handler](../src/command/integers.rs) identifies the command case-insensitively and checks its exact arity before reading an operand. It moves the binary key vector into a single storage call. A successful result becomes `Frame::Integer(i64)`. Subsequent GET and MGET requests read the stored decimal bytes as bulk strings.
@@ -132,7 +189,7 @@ For DEL, EXISTS and MGET, the dispatcher builds a temporary vector of borrowed b
 
 The borrow ends before encoding and socket I/O. A GET hit pays O(value length) for its owned response, then the encoder writes the payload into the reusable output buffer. At that point the stored value, response and encoded bytes can coexist. A future borrowed encoding path could avoid the intermediate clone if it finishes before blocking I/O. The [Phase 4D measurements](benchmarks.md) distinguish borrowed lookups from explicit copies. They exclude networking.
 
-SET, MSET, DEL and integer operations update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
+SET, MSET, APPEND, DEL and integer operations update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, STRLEN, DBSIZE, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
 
 ### Ordering and failures
 
@@ -145,7 +202,7 @@ Only one client runs at a time. The server needs no global state or synchronizat
 ### Verification
 
 - `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
-- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Six focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence, the conditional-write membership rule, signed arithmetic and invalid operands.
+- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Seven focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence, the conditional-write membership rule, signed arithmetic, invalid operands and binary append histories.
 - `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race.
 - [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
 
@@ -287,7 +344,7 @@ These lookup estimates assume ordinary collision rates. A single operation can c
 
 Memory includes table capacity, bookkeeping, key and value descriptors, and each vector's allocated capacity including spare bytes. Old and new payloads may coexist during replacement. Dropping an owned byte vector releases its buffer to the allocator. [Removing entries or clearing the map](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.clear) does not imply that the table shrinks or that the operating system reclaims memory immediately. Dropping the store also releases its table.
 
-There is no store-level size limit, persistence or synchronization. Protocol limits apply only during decoding. The command layer borrows the store for each request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
+There is no store-level size limit, persistence or synchronization. The command layer enforces its own [value limit](#enforcing-a-stored-value-limit) independently of decoder limits. The command layer borrows the store for each request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
 
 ### Storage verification
 
@@ -507,7 +564,8 @@ ferrumdb/
 │   │   ├── tests.rs
 │   │   └── tests/
 │   │       ├── batches.rs
-│   │       └── integers.rs
+│   │       ├── integers.rs
+│   │       └── strings_and_size.rs
 │   ├── storage.rs
 │   ├── storage/
 │   │   ├── stats.rs
