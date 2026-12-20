@@ -7,6 +7,7 @@ mod frame;
 mod incremental;
 
 pub use decoder::decode;
+pub(crate) use encoder::bulk_array_size;
 pub use encoder::{MAX_ARRAY_DEPTH, encode};
 pub use error::ProtocolError;
 pub use frame::Frame;
