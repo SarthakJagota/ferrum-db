@@ -3,6 +3,7 @@ use crate::protocol::{decode, encode};
 use crate::storage::Value;
 
 mod batches;
+mod integers;
 
 fn bulk(bytes: &[u8]) -> Frame {
     Frame::BulkString(bytes.to_vec())

@@ -601,3 +601,110 @@ fn oversized_mget_returns_only_an_error_then_the_pipeline_continues() {
         exchange(&mut client, PING, PONG);
     });
 }
+
+#[test]
+fn integer_pipeline_replies_in_order_with_decimal_get_and_mget() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"SET", b"counter", b"10"]),
+            request(&[b"INCR", b"counter"]),
+            request(&[b"INCRBY", b"counter", b"20"]),
+            request(&[b"DECR", b"counter"]),
+            request(&[b"DECRBY", b"counter", b"5"]),
+            request(&[b"GET", b"counter"]),
+            request(&[b"MGET", b"counter", b"missing"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n:11\r\n:31\r\n:30\r\n:25\r\n$2\r\n25\r\n*2\r\n$2\r\n25\r\n$-1\r\n",
+        );
+    });
+}
+
+#[test]
+fn integer_overflow_preserves_the_value_and_next_pipeline_reply() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"SET", b"counter", b"9223372036854775807"]),
+            request(&[b"INCR", b"counter"]),
+            request(&[b"GET", b"counter"]),
+            request(&[b"DECR", b"counter"]),
+            request(&[b"GET", b"counter"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n-ERR increment or decrement would overflow\r\n\
+              $19\r\n9223372036854775807\r\n:9223372036854775806\r\n$19\r\n9223372036854775806\r\n",
+        );
+        exchange(&mut client, PING, PONG);
+    });
+}
+
+#[test]
+fn integer_command_errors_consume_only_their_own_request() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"DECR", b"k"]),
+            request(&[b"DECRBY", b"k", b"-9223372036854775808"]),
+            request(&[b"INCRBY", b"k", b"01"]),
+            b"*3\r\n$6\r\nINCRBY\r\n$1\r\nk\r\n:1\r\n".to_vec(),
+            request(&[b"DECRBY", b"k"]),
+            request(&[b"DECRBY", b"k", b"-8"]),
+            request(&[b"SET", b"x", b"\xff"]),
+            request(&[b"INCR", b"x"]),
+            request(&[b"MGET", b"k", b"x"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b":-1\r\n-ERR decrement would overflow\r\n\
+              -ERR value is not an integer or out of range\r\n\
+              -ERR arguments must be bulk strings\r\n\
+              -ERR wrong number of arguments for 'decrby' command\r\n:7\r\n+OK\r\n\
+              -ERR value is not an integer or out of range\r\n*2\r\n$1\r\n7\r\n$1\r\n\xff\r\n",
+        );
+        exchange(
+            &mut client,
+            &request(&[b"INCRBY", b"missing", &vec![b'9'; 65_536]]),
+            b"-ERR value is not an integer or out of range\r\n",
+        );
+        exchange(&mut client, &request(&[b"EXISTS", b"missing"]), b":0\r\n");
+        exchange(&mut client, &request(&[b"INCR", b"k"]), b":8\r\n");
+    });
+}
+
+#[test]
+fn fragmented_integer_commands_share_binary_counters_across_connections() {
+    with_server(|[mut first, mut second]| {
+        let key = b"\0\xff\r\n";
+        // Split command names, the sign, digits and each CRLF between writes.
+        for byte in request(&[b"iNcRbY", key, b"-123"]) {
+            first.write_all(&[byte]).unwrap();
+        }
+        read_reply(&mut first, b":-123\r\n");
+        exchange(
+            &mut first,
+            &request(&[b"SET", key, b"1", b"NX"]),
+            b"$-1\r\n",
+        );
+        exchange(
+            &mut first,
+            &request(&[b"DECRBY", key, b"-23"]),
+            b":-100\r\n",
+        );
+        drop(first);
+        exchange(&mut second, &request(&[b"GET", key]), b"$4\r\n-100\r\n");
+        exchange(
+            &mut second,
+            &request(&[b"SET", key, b"9", b"XX"]),
+            b"+OK\r\n",
+        );
+        exchange(&mut second, &request(&[b"INCR", key]), b":10\r\n");
+        exchange(&mut second, &request(&[b"DECR", key]), b":9\r\n");
+    });
+}
