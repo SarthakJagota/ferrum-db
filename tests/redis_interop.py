@@ -1,0 +1,154 @@
+"""Optional redis-py RESP2 checks. Run after cargo build --release."""
+
+import os
+import queue
+import subprocess
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import redis
+
+
+@contextmanager
+def local_server():
+    """Use a private server and let the OS select its loopback port."""
+    root = Path(__file__).resolve().parents[1]
+    target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
+    binary = target / "release" / ("ferrumdb.exe" if os.name == "nt" else "ferrumdb")
+    if not binary.is_file():
+        raise RuntimeError("Build FerrumDB first with cargo build --release")
+    process = subprocess.Popen(
+        [str(binary), "--port", "0"], stdout=subprocess.PIPE, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    lines = queue.Queue()
+
+    def read_startup():
+        for _ in range(2):
+            lines.put(process.stdout.readline().strip())
+
+    reader = threading.Thread(target=read_startup, daemon=True)
+    reader.start()
+    try:
+        banner = lines.get(timeout=10)
+        address = lines.get(timeout=10)
+        prefix = "Listening on 127.0.0.1:"
+        if (not banner.startswith("FerrumDB v") or not address.startswith(prefix)
+                or process.poll() is not None):
+            raise RuntimeError(f"Unexpected startup output {banner!r} {address!r}")
+        port = int(address.removeprefix(prefix))
+        print(f"{banner} on 127.0.0.1:{port} with redis-py {redis.__version__} RESP2")
+        yield port, banner.removeprefix("FerrumDB v")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        reader.join(timeout=5)
+        process.stdout.close()
+
+
+def check(label, actual, expected):
+    if actual != expected:
+        raise AssertionError(f"{label} expected {expected!r}, received {actual!r}")
+    print(f"{label} -> {actual!r}")
+
+
+def error(client, message, *args):
+    try:
+        client.execute_command(*args)
+    except redis.ResponseError as exc:
+        check(f"{args[0]} error", str(exc), message)
+    else:
+        raise AssertionError(f"Expected a Redis error for {args[0]}")
+
+
+def verify(port, version):
+    options = dict(host="127.0.0.1", port=port, protocol=2, db=0,
+                   decode_responses=False, max_connections=1,
+                   socket_timeout=5, socket_connect_timeout=5)
+    prefix = b"ferrumdb:interop:" + uuid4().hex.encode("ascii") + b":"
+    key, empty, number, missing = (prefix + k for k in (b"\0\xff", b"e", b"n", b"x"))
+    binary = b"\0\xff\r\n"
+    unicode_value = "é🦀"
+    # The server serves a single connection at a time. Each context owns and
+    # closes a one-connection pool before the next client starts.
+    with redis.Redis(**options, driver_info=None) as client:
+        initial = client.info()
+        check("No implicit setup commands", initial["total_commands_processed"], 0)
+        check("INFO version", initial["ferrumdb_version"], version)
+        check("INFO port", initial["tcp_port"], port)
+        check("Empty INFO KEYSPACE", client.info("keyspace"), {})
+        check("PING", client.ping(), True)
+        check("ECHO", client.echo(binary), binary)
+        check("GET missing", client.get(missing), None)
+        check("SET NX", client.set(key, binary, nx=True), True)
+        check("SET NX rejected", client.set(key, b"x", nx=True), None)
+        check("SET XX rejected", client.set(missing, b"x", xx=True), None)
+        check("GET binary", client.get(key), binary)
+        check("SET XX", client.set(key, unicode_value, xx=True), True)
+        check("GET UTF-8", client.get(key), unicode_value.encode("utf-8"))
+        check("STRLEN bytes", client.strlen(key), 6)
+        check("MSET", client.mset({empty: b"", number: b"10"}), True)
+        check("MGET", client.mget([number, empty, missing, number]), [b"10", b"", None, b"10"])
+        check("APPEND", client.append(empty, binary), 4)
+        check("DBSIZE", client.dbsize(), 3)
+        check("EXISTS duplicates", client.exists(key, key, missing), 2)
+
+        # redis-py convenience methods may substitute INCRBY or DECRBY.
+        # Send each exact command name to test all four wire operations.
+        check("INCR", client.execute_command("INCR", number), 11)
+        check("DECR", client.execute_command("DECR", number), 10)
+        check("INCRBY", client.execute_command("INCRBY", number, -15), -5)
+        check("DECRBY", client.execute_command("DECRBY", number, -6), 1)
+        check("SET maximum", client.set(number, 2**63 - 1), True)
+        error(client, "increment or decrement would overflow", "INCR", number)
+        check("GET after overflow", client.get(number), b"9223372036854775807")
+        error(client, "value is not an integer or out of range", "INCR", empty)
+        error(client, "wrong number of arguments for 'get' command", "GET")
+        error(client, "unknown command", "UNKNOWN")
+        with client.pipeline(transaction=False) as pipe:
+            pipe.set(number, b"41").execute_command("INCR", number).get(number)
+            pipe.append(key, b"!").strlen(key).dbsize()
+            check("Non-transactional pipeline", pipe.execute(), [True, 42, b"42", 7, 7, 3])
+        check("INFO KEYSPACE", client.info("keyspace")["db0"],
+              {"keys": 3, "expires": 0, "avg_ttl": 0})
+        selected = client.info("memory", "SeRvEr", "memory", "unknown")
+        check("INFO MEMORY limit", selected["ferrumdb_max_string_bytes"], 16 * 1024 * 1024)
+        check("INFO multiple sections", selected["tcp_port"], port)
+        check("INFO filter excludes Stats", "total_commands_processed" in selected, False)
+        check("INFO unsupported", client.info("unknown"), {})
+        for alias in ("ALL", "DEFAULT", "EVERYTHING"):
+            check(f"INFO {alias} field set matches", set(client.info(alias)) == set(initial) | {"db0"}, True)
+        stats = client.info("stats")
+        check("Command errors", stats["ferrumdb_command_errors"], 4)
+        check("Storage failures", stats["ferrumdb_failed_mutations"], 2)
+        check("Protocol errors", stats["ferrumdb_protocol_errors"], 0)
+
+    with redis.Redis(**options, driver_info=None) as client:
+        check("GET after reconnect", client.get(empty), binary)
+        check("Connections", client.info("stats")["total_connections_received"], 2)
+        check("DEL", client.delete(key, number, empty, missing), 3)
+        check("DBSIZE after cleanup", client.dbsize(), 0)
+        before = client.info("stats")
+
+    # Probe this library version's optional initialization separately.
+    with redis.Redis(**options) as client:
+        after = client.info("stats")
+        print("Default RESP2 initialization errors ->",
+              after["ferrumdb_command_errors"] - before["ferrumdb_command_errors"])
+        check("PING after default initialization", client.ping(), True)
+        error(client, "unknown command", "CLIENT", "SETINFO", "LIB-NAME", "probe")
+        error(client, "unknown command", "HELLO", 2)
+        check("PING after unsupported commands", client.ping(), True)
+
+
+if __name__ == "__main__":
+    with local_server() as (tcp_port, package_version):
+        verify(tcp_port, package_version)
+    print("All 16 FerrumDB commands verified. Isolated server stopped.")
