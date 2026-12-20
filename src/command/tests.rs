@@ -4,6 +4,7 @@ use crate::storage::Value;
 
 mod batches;
 mod integers;
+mod strings_and_size;
 
 fn bulk(bytes: &[u8]) -> Frame {
     Frame::BulkString(bytes.to_vec())

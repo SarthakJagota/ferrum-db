@@ -708,3 +708,159 @@ fn fragmented_integer_commands_share_binary_counters_across_connections() {
         exchange(&mut second, &request(&[b"DECR", key]), b":9\r\n");
     });
 }
+
+#[test]
+fn append_strlen_and_dbsize_pipeline_keeps_exact_reply_order() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"DBSIZE"]),
+            request(&[b"SET", b"name", b"Sarthak"]),
+            request(&[b"APPEND", b"name", b" Jagota"]),
+            request(&[b"STRLEN", b"name"]),
+            request(&[b"GET", b"name"]),
+            request(&[b"APPEND", b"language", b"Rust"]),
+            request(&[b"DBSIZE"]),
+            request(&[b"DEL", b"name"]),
+            request(&[b"DBSIZE"]),
+            request(&[b"STRLEN", b"name"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b":0\r\n+OK\r\n:14\r\n:14\r\n$14\r\nSarthak Jagota\r\n:4\r\n:2\r\n:1\r\n:1\r\n:0\r\n",
+        );
+    });
+}
+
+#[test]
+fn fragmented_binary_appends_and_empty_values_survive_reconnect() {
+    with_server(|[mut first, mut second]| {
+        let key = b"\0\xff\r\n";
+        let pipeline = [
+            request(&[b"aPpEnD", key, b"\xff\0\r\n"]),
+            request(&[b"APPEND", key, b"0123456789"]),
+            request(&[b"APPEND", b"", b""]),
+            request(&[b"sTrLeN", key]),
+            request(&[b"dbsize"]),
+        ]
+        .concat();
+        // Every header (including a two-digit bulk length) and CRLF spans writes.
+        for byte in pipeline {
+            first.write_all(&[byte]).unwrap();
+        }
+        read_reply(&mut first, b":4\r\n:14\r\n:0\r\n:14\r\n:2\r\n");
+        drop(first);
+
+        exchange(&mut second, &request(&[b"DBSIZE"]), b":2\r\n");
+        exchange(
+            &mut second,
+            &request(&[b"MGET", key, b"", b"missing"]),
+            b"*3\r\n$14\r\n\xff\0\r\n0123456789\r\n$0\r\n\r\n$-1\r\n",
+        );
+        let payload = vec![0x80; 16_384];
+        exchange(
+            &mut second,
+            &request(&[b"APPEND", key, &payload]),
+            b":16398\r\n",
+        );
+        exchange(
+            &mut second,
+            &request(&[b"GET", key]),
+            b"$16398\r\n\xff\0\r\n0123456789",
+        );
+        read_reply(&mut second, &payload);
+        read_reply(&mut second, b"\r\n");
+    });
+}
+
+#[test]
+fn append_pipeline_recovers_from_arity_type_and_arithmetic_errors() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"APPEND", b"k", b"10"]),
+            request(&[b"SET", b"k", b"ignored", b"NX"]),
+            request(&[b"APPEND", b"k"]),
+            request(&[b"STRLEN", b"k", b"x"]),
+            request(&[b"DBSIZE", b"k"]),
+            b"*3\r\n$6\r\nAPPEND\r\n$1\r\nk\r\n:3\r\n".to_vec(),
+            request(&[b"APPEND", b"k", b"5"]),
+            request(&[b"INCR", b"k"]),
+            request(&[b"SET", b"k", b"100", b"XX"]),
+            request(&[b"APPEND", b"k", b"abc"]),
+            request(&[b"INCR", b"k"]),
+            request(&[b"GET", b"k"]),
+            request(&[b"STRLEN", b"k"]),
+            request(&[b"DBSIZE"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b":2\r\n$-1\r\n-ERR wrong number of arguments for 'append' command\r\n\
+              -ERR wrong number of arguments for 'strlen' command\r\n\
+              -ERR wrong number of arguments for 'dbsize' command\r\n\
+              -ERR arguments must be bulk strings\r\n:3\r\n:106\r\n+OK\r\n:6\r\n\
+              -ERR value is not an integer or out of range\r\n$6\r\n100abc\r\n:6\r\n:1\r\n",
+        );
+        exchange(&mut client, PING, PONG);
+    });
+}
+
+#[test]
+fn append_at_sixteen_mib_checks_every_byte_and_recovers_in_pipeline() {
+    with_server(|[mut client]| {
+        // Stream the fixture both ways so the test client only buffers a chunk.
+        const PREFIX: usize = 16 * 1024 * 1024 - 1;
+        let chunk: Vec<u8> = (0..=255).cycle().take(16_384).collect();
+        client
+            .write_all(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$16777215\r\n")
+            .unwrap();
+        for offset in (0..PREFIX).step_by(chunk.len()) {
+            client
+                .write_all(&chunk[..chunk.len().min(PREFIX - offset)])
+                .unwrap();
+        }
+        client.write_all(b"\r\n").unwrap();
+        read_reply(&mut client, b"+OK\r\n");
+        let pipeline = [
+            request(&[b"STRLEN", b"k"]),
+            request(&[b"APPEND", b"k", b"!"]),
+            request(&[b"STRLEN", b"k"]),
+            request(&[b"APPEND", b"k", b""]),
+            request(&[b"APPEND", b"k", b"x"]),
+            request(&[b"STRLEN", b"k"]),
+            request(&[b"GET", b"k"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b":16777215\r\n:16777216\r\n:16777216\r\n:16777216\r\n\
+              -ERR string exceeds configured limit\r\n:16777216\r\n$16777216\r\n",
+        );
+        for offset in (0..PREFIX).step_by(chunk.len()) {
+            read_reply(&mut client, &chunk[..chunk.len().min(PREFIX - offset)]);
+        }
+        read_reply(&mut client, b"!\r\n");
+        exchange(&mut client, PING, PONG);
+        exchange(&mut client, &request(&[b"DEL", b"k"]), b":1\r\n");
+        exchange(&mut client, &request(&[b"DBSIZE"]), b":0\r\n");
+    });
+}
+
+#[test]
+fn oversized_incoming_bulk_closes_only_that_connection_before_append() {
+    with_server(|[mut first, mut second]| {
+        exchange(&mut first, &request(&[b"APPEND", b"k", b"old"]), b":3\r\n");
+        // The invalid declaration alone exceeds the decoder's incoming bulk limit.
+        exchange(
+            &mut first,
+            b"*3\r\n$6\r\nAPPEND\r\n$1\r\nk\r\n$16777217\r\n",
+            b"-ERR protocol error\r\n",
+        );
+        assert_eof(&mut first);
+        exchange(&mut second, &request(&[b"GET", b"k"]), b"$3\r\nold\r\n");
+        exchange(&mut second, &request(&[b"APPEND", b"k", b"!"]), b":4\r\n");
+    });
+}
