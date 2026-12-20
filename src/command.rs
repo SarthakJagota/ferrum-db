@@ -1,10 +1,14 @@
 //! Execute complete RESP2 requests without depending on a socket.
 
 use crate::protocol::Frame;
-use crate::storage::Store;
+use crate::storage::{StorageError, Store};
 
 mod integers;
 mod strings;
+
+/// Maximum value length accepted by string writes through this dispatcher.
+/// Standalone storage callers have no network policy.
+pub const MAX_STRING_SIZE: usize = crate::protocol::MAX_BULK_SIZE;
 
 /// FerrumDB's per-MGET encoded reply budget, independent of request limits.
 pub const MAX_RESPONSE_SIZE: usize = 32 * 1024 * 1024;
@@ -49,11 +53,7 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
         } else {
             store.exists(&keys)
         };
-        // Both counts are bounded by the number of arguments in the frame.
-        return match i64::try_from(count) {
-            Ok(n) => Frame::Integer(n),
-            Err(_) => Frame::Error("ERR key count out of range".into()),
-        };
+        return key_count(count);
     }
 
     if !args
@@ -81,12 +81,37 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
         strings::mset(store, args)
     } else if name.eq_ignore_ascii_case(b"GET") {
         strings::get(store, args.as_slice())
+    } else if name.eq_ignore_ascii_case(b"APPEND") {
+        strings::append(store, args, MAX_STRING_SIZE)
+    } else if name.eq_ignore_ascii_case(b"STRLEN") {
+        strings::strlen(store, args.as_slice())
+    } else if name.eq_ignore_ascii_case(b"DBSIZE") {
+        if args.len() != 0 {
+            return wrong_arity("dbsize");
+        }
+        key_count(store.len())
     } else if let Some(command) = integers::IntegerCommand::identify(&name) {
         command.execute(store, args)
     } else {
         // Never interpolate arbitrary command bytes into a single-line error.
         Frame::Error("ERR unknown command".into())
     }
+}
+
+fn key_count(count: usize) -> Frame {
+    match i64::try_from(count) {
+        Ok(n) => Frame::Integer(n),
+        Err(_) => Frame::Error("ERR key count out of range".into()),
+    }
+}
+
+fn storage_error(error: StorageError) -> Frame {
+    let message = match error {
+        StorageError::InvalidInteger => "ERR value is not an integer or out of range",
+        StorageError::IntegerOverflow => "ERR increment or decrement would overflow",
+        StorageError::LengthOverflow => "ERR string length exceeds limit",
+    };
+    Frame::Error(message.into())
 }
 
 fn wrong_arity(command: &'static str) -> Frame {

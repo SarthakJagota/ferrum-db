@@ -2,9 +2,9 @@
 
 use std::vec::IntoIter;
 
-use super::{invalid_argument, wrong_arity};
+use super::{invalid_argument, storage_error, wrong_arity};
 use crate::protocol::Frame;
-use crate::storage::{StorageError, Store, parse_integer};
+use crate::storage::{Store, parse_integer};
 
 pub(super) enum IntegerCommand {
     Incr,
@@ -51,7 +51,7 @@ impl IntegerCommand {
                 };
                 let amount = match parse_integer(&bytes) {
                     Ok(amount) => amount,
-                    Err(error) => return error_reply(error),
+                    Err(error) => return storage_error(error),
                 };
                 if matches!(self, Self::IncrBy) {
                     store.incr_by(key, amount)
@@ -64,16 +64,6 @@ impl IntegerCommand {
                 }
             }
         };
-        result.map_or_else(error_reply, Frame::Integer)
+        result.map_or_else(storage_error, Frame::Integer)
     }
-}
-
-fn error_reply(error: StorageError) -> Frame {
-    let message = match error {
-        StorageError::InvalidInteger => "ERR value is not an integer or out of range",
-        StorageError::IntegerOverflow => "ERR increment or decrement would overflow",
-        // Only append can produce this variant today.
-        StorageError::LengthOverflow => "ERR string length exceeds limit",
-    };
-    Frame::Error(message.into())
 }
