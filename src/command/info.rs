@@ -1,0 +1,178 @@
+//! Format only the supported INFO sections. Never echo client-supplied names.
+
+use std::fmt::{self, Write};
+use std::time::Instant;
+
+use super::MAX_STRING_SIZE;
+use crate::protocol::Frame;
+use crate::runtime::Runtime;
+use crate::storage::{StorageStats, Store};
+
+#[derive(Default)]
+struct Sections {
+    server: bool,
+    memory: bool,
+    stats: bool,
+    keyspace: bool,
+}
+
+impl Sections {
+    const ALL: Self = Self {
+        server: true,
+        memory: true,
+        stats: true,
+        keyspace: true,
+    };
+
+    fn select(args: &[Frame]) -> Self {
+        if args.is_empty() {
+            return Self::ALL;
+        }
+        let mut selected = Self::default();
+        // The dispatcher has validated every argument, including those after ALL.
+        for arg in args {
+            let Frame::BulkString(name) = arg else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(b"ALL")
+                || name.eq_ignore_ascii_case(b"DEFAULT")
+                || name.eq_ignore_ascii_case(b"EVERYTHING")
+            {
+                return Self::ALL;
+            } else if name.eq_ignore_ascii_case(b"SERVER") {
+                selected.server = true;
+            } else if name.eq_ignore_ascii_case(b"MEMORY") {
+                selected.memory = true;
+            } else if name.eq_ignore_ascii_case(b"STATS") {
+                selected.stats = true;
+            } else if name.eq_ignore_ascii_case(b"KEYSPACE") {
+                selected.keyspace = true;
+            }
+        }
+        selected
+    }
+}
+
+pub(super) fn execute(args: &[Frame], store: &Store, runtime: Option<&Runtime>) -> Frame {
+    let mut output = String::new();
+    let sections = Sections::select(args);
+    if render(&mut output, sections, store.stats(), runtime).is_err() {
+        return Frame::Error("ERR could not format INFO".into());
+    }
+    Frame::BulkString(output.into_bytes())
+}
+
+fn heading(out: &mut String, name: &str) -> fmt::Result {
+    if !out.is_empty() {
+        out.push_str("\r\n");
+    }
+    write!(out, "# {name}\r\n")
+}
+
+fn render(
+    out: &mut String,
+    sections: Sections,
+    storage: StorageStats,
+    runtime: Option<&Runtime>,
+) -> fmt::Result {
+    if sections.server {
+        heading(out, "Server")?;
+        write!(out, "ferrumdb_version:{}\r\n", env!("CARGO_PKG_VERSION"))?;
+        if let Some(live) = runtime {
+            let seconds = live.uptime(Instant::now());
+            write!(
+                out,
+                "uptime_in_seconds:{seconds}\r\nuptime_in_days:{}\r\n",
+                seconds / 86_400
+            )?;
+            if let Some(port) = live.tcp_port {
+                write!(out, "tcp_port:{port}\r\n")?;
+            }
+        }
+        write!(
+            out,
+            "arch_bits:{}\r\nos:{}\r\n",
+            usize::BITS,
+            std::env::consts::OS
+        )?;
+    }
+    if sections.memory {
+        heading(out, "Memory")?;
+        for (metric, bytes) in [
+            ("key", storage.key_bytes),
+            ("value", storage.value_bytes),
+            ("dataset", storage.dataset_bytes()),
+            ("key_capacity", storage.key_capacity_bytes),
+            ("value_capacity", storage.value_capacity_bytes),
+            ("buffer_capacity", storage.buffer_capacity_bytes()),
+            ("peak_dataset", storage.peak_dataset_bytes),
+            ("max_string", MAX_STRING_SIZE),
+        ] {
+            write!(
+                out,
+                "ferrumdb_{metric}_bytes:{bytes}\r\nferrumdb_{metric}_human:"
+            )?;
+            human_bytes(out, bytes)?;
+        }
+    }
+    if sections.stats {
+        heading(out, "Stats")?;
+        if let Some(live) = runtime {
+            write!(out, "total_connections_received:{}\r\n", live.connections)?;
+            write!(out, "total_commands_processed:{}\r\n", live.processed)?;
+            write!(out, "ferrumdb_commands_succeeded:{}\r\n", live.succeeded)?;
+            write!(out, "ferrumdb_command_errors:{}\r\n", live.command_errors)?;
+            write!(out, "ferrumdb_protocol_errors:{}\r\n", live.protocol_errors)?;
+        }
+        let mutations = storage
+            .successful_writes
+            .saturating_add(storage.successful_deletions);
+        write!(out, "ferrumdb_successful_mutations:{mutations}\r\n")?;
+        write!(
+            out,
+            "ferrumdb_successful_writes:{}\r\n",
+            storage.successful_writes
+        )?;
+        write!(
+            out,
+            "ferrumdb_successful_deletions:{}\r\n",
+            storage.successful_deletions
+        )?;
+        write!(
+            out,
+            "ferrumdb_failed_mutations:{}\r\n",
+            storage.failed_mutations
+        )?;
+        write!(
+            out,
+            "ferrumdb_rejected_conditional_writes:{}\r\n",
+            storage.rejected_conditional_writes
+        )?;
+    }
+    if sections.keyspace {
+        heading(out, "Keyspace")?;
+        if storage.key_count != 0 {
+            write!(
+                out,
+                "db0:keys={},expires=0,avg_ttl=0\r\n",
+                storage.key_count
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// Keep exact byte fields separate from these rounded display values.
+fn human_bytes(out: &mut String, bytes: usize) -> fmt::Result {
+    if bytes < 1024 {
+        return write!(out, "{bytes} B\r\n");
+    }
+    let mut amount = bytes as f64;
+    for unit in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        amount /= 1024.0;
+        if amount < 1024.0 {
+            return write!(out, "{amount:.2} {unit}\r\n");
+        }
+    }
+    write!(out, "{bytes} B\r\n")
+}

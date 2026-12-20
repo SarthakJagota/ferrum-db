@@ -1,8 +1,10 @@
 //! Execute complete RESP2 requests without depending on a socket.
 
 use crate::protocol::Frame;
+use crate::runtime::Runtime;
 use crate::storage::{StorageError, Store};
 
+mod info;
 mod integers;
 mod strings;
 
@@ -16,6 +18,14 @@ pub const MAX_RESPONSE_SIZE: usize = 32 * 1024 * 1024;
 /// Consume a complete request. The reply owns its bytes, so the borrow of
 /// the database ends before the caller encodes or writes the response.
 pub fn execute(request: Frame, store: &mut Store) -> Frame {
+    execute_with_runtime(request, store, None)
+}
+
+pub(crate) fn execute_with_runtime(
+    request: Frame,
+    store: &mut Store,
+    runtime: Option<&Runtime>,
+) -> Frame {
     let Frame::Array(items) = request else {
         return Frame::Error("ERR expected a command array".into());
     };
@@ -90,6 +100,8 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
             return wrong_arity("dbsize");
         }
         key_count(store.len())
+    } else if name.eq_ignore_ascii_case(b"INFO") {
+        info::execute(args.as_slice(), store, runtime)
     } else if let Some(command) = integers::IntegerCommand::identify(&name) {
         command.execute(store, args)
     } else {

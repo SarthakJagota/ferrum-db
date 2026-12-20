@@ -3,6 +3,7 @@ use std::net::{TcpListener, TcpStream};
 
 use crate::command;
 use crate::protocol::{Frame, IncrementalDecoder, encode};
+use crate::runtime::Runtime;
 use crate::storage::Store;
 
 /// Bind the listener and preserve the OS error kind for callers.
@@ -15,6 +16,7 @@ pub fn bind(address: &str) -> io::Result<TcpListener> {
 pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Result<()> {
     // One database per server invocation, shared by successive connections.
     let mut store = Store::new();
+    let mut runtime = Runtime::new();
     for connection in incoming {
         let mut stream = match connection {
             Ok(stream) => stream,
@@ -27,14 +29,19 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
             },
         };
 
-        if let Err(error) = handle_connection(&mut stream, &mut store) {
+        runtime.accepted(stream.local_addr().ok().map(|address| address.port()));
+        if let Err(error) = handle_connection(&mut stream, &mut store, &mut runtime) {
             eprintln!("Client error: {error}");
         }
     }
     Ok(())
 }
 
-fn handle_connection(stream: &mut TcpStream, store: &mut Store) -> io::Result<()> {
+fn handle_connection(
+    stream: &mut TcpStream,
+    store: &mut Store,
+    runtime: &mut Runtime,
+) -> io::Result<()> {
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut output = Vec::new();
@@ -43,6 +50,7 @@ fn handle_connection(stream: &mut TcpStream, store: &mut Store) -> io::Result<()
         let count = match stream.read(&mut input) {
             Ok(0) => {
                 if decoder.finish().is_err() {
+                    runtime.protocol_error();
                     // A peer that half-closed its write side can still read errors.
                     reply(
                         stream,
@@ -64,6 +72,7 @@ fn handle_connection(stream: &mut TcpStream, store: &mut Store) -> io::Result<()
                 Ok(result) => result,
                 // There is no reliable next frame boundary after a framing error.
                 Err(_) => {
+                    runtime.protocol_error();
                     return reply(
                         stream,
                         &mut output,
@@ -77,7 +86,10 @@ fn handle_connection(stream: &mut TcpStream, store: &mut Store) -> io::Result<()
             remaining = &remaining[used..];
             if let Some(request) = request {
                 // A write failure ends this connection but cannot undo a completed command.
-                let response = command::execute(request, store);
+                // INFO sees previously completed requests. Count this one
+                // exactly once, even if its reply never reaches the peer.
+                let response = command::execute_with_runtime(request, store, Some(runtime));
+                runtime.completed(matches!(response, Frame::Error(_)));
                 reply(stream, &mut output, response)?;
             }
         }
