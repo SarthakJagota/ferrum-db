@@ -1,5 +1,45 @@
 # FerrumDB architecture
 
+## Phase 5B multi-key commands and conditional writes
+
+The [dispatcher](../src/command.rs) still accepts an owned `Frame` and an exclusive `&mut Store`. It checks the array shape and command name. DEL, EXISTS and MGET share a complete validation pass that borrows every key as a byte slice. The other commands pass a bulk-only check before execution. [String handlers](../src/command/strings.rs) own option parsing, pair construction and reply construction. Only command names and option tokens undergo ASCII case folding. The TCP layer still writes one complete reply at a time.
+
+### Conditional writes and batches
+
+- [SET](https://redis.io/docs/latest/commands/set/) requires a key and a value. Only the remaining suffix can supply an option. No suffix calls `set`, one NX calls `set_if_absent` and one XX calls `set_if_present`. Any other suffix is a syntax error. A missing key or value is an arity error. A non-bulk argument produces the type error before storage access. Successful writes return `+OK\r\n`. An unmet condition returns `$-1\r\n` and increments the store's rejection counter once. An empty stored value still counts as present.
+- [MSET](https://redis.io/docs/latest/commands/mset/) consumes at least one key-value pair. The handler moves buffers into a temporary vector of complete pairs. An unpaired final key causes the handler to drop the pending pairs. No map mutation occurs on any validation error. One `Store::mset` applies valid pairs in order. Each pair counts as a successful write, the last value for a repeated key wins, and the peak is sampled after the batch. The reply is `+OK\r\n`.
+- [MGET](https://redis.io/docs/latest/commands/mget/) requires at least one key. `Store::mget` returns one borrowed result per position. The reply preserves duplicates and uses null bulk strings for misses. An empty value is a present zero-length bulk string. Neither successful reads nor response budget errors change any storage statistic.
+
+**Atomicity here means command-level visibility.** The synchronous server cannot interleave another command with MSET. A single exclusive borrow prevents other safe access to the store during that call. Exclusive borrowing alone provides no cross-thread scheduling. Future concurrent execution must serialize the whole write batch and keep a consistent read view through both MGET passes, then release database access before socket I/O. There is no database clone, transaction log, crash recovery or guarantee of rollback after an allocation failure or process termination. A lost reply can follow a successful write.
+
+### MGET response budget
+
+`command::MAX_RESPONSE_SIZE` is a FerrumDB-specific **32 MiB (33,554,432 bytes)** limit per MGET reply. It is independent of `protocol::MAX_FRAME_SIZE`, which limits accepted input frames. An input array still has at most 65,536 elements including its command name. The [encoder's sizing helper](../src/protocol/encoder.rs) computes the exact RESP2 wire size. Let `d(n)` be the number of decimal digits, with `d(0) = 1`.
+
+| Wire component | Encoded bytes |
+| --- | ---: |
+| Array header for k positions | `1 + d(k) + 2` |
+| Present n-byte value | `1 + d(n) + 2 + n + 2` |
+| Missing value, `$-1\r\n` | `5` |
+
+For example, two one-byte hits, a miss and an empty value require `4 + 7 + 7 + 5 + 6 = 29` bytes. Repeating a 64 KiB bulk string 512 times requires exactly 32 MiB of payload before framing and therefore exceeds the limit.
+
+The sizing pass visits borrowed lengths. Header digit counts are bounded by the width of `usize`. Checked additions reject overflow and the pass stops at the first excess. Equality with the limit succeeds. The error path returns only `-ERR response exceeds configured limit\r\n` before allocating result payloads or encoding any array bytes. Successful replies clone each present position into an owned frame. The normal encoder writes that frame, and the following pipelined request gets a fresh budget. See the [ordered pipeline example](../README.md#pipeline-example).
+
+Three measurements have different scopes.
+
+1. **Stored dataset** includes retained keys and values once per distinct key. `Store::stats` tracks their logical lengths and vector capacities. Repeated MGET positions do not increase these totals.
+2. **Response memory** includes key slices, borrowed result descriptors and, on success, an array of owned frames. Up to roughly 32 MiB of copied payload may coexist with 32 MiB of encoded bytes. Duplicate hits require a copy for each returned position. The output vector can retain spare capacity between replies.
+3. **Process memory** also includes the map, decoder and input, allocator overhead, stack and other live allocations. The wire budget provides no process or database memory ceiling.
+
+### Verification and migration
+
+The [batch tests](../src/command/tests/batches.rs) use small internal limits and the production limit. They exercise exact fits, one-byte differences, decimal width changes, overflow, early exit, nulls and duplicates. A generated property compares predicted lengths with the real encoder. TCP tests check oversized reply recovery, fragmentation, cross-client conditions and exact pipeline order.
+
+The Phase 5A tests used NX and XX as invalid suffixes. The dispatcher tests now verify both condition outcomes and preserve negative coverage with unknown, conflicting, duplicate and expiry options. The TCP pipeline, property model and Python demo use unsupported SET GET for the recoverable syntax error. Missing operands still produce the original arity error.
+
+The demonstration reader uses a buffered socket and a fresh wire and node budget for each reply. It accepts nested arrays up to 64 levels, 65,536 elements per array, 100,000 total nodes, 64 KiB of line content, 16 MiB per bulk payload and 32 MiB overall. Both null forms become Python `None`. The [parser tests](../tests/test_database_client.py) also exercise one-byte reads and malformed replies.
+
 ## Phase 5A core database commands
 
 The executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. The store lives until that invocation returns. Each accepted connection temporarily borrows it as `&mut Store`. A disconnect drops the socket, decoder and buffers. The next connection borrows the same store. Separate invocations own independent databases, and a restart begins empty.
@@ -38,7 +78,7 @@ flowchart TD
 
 ### Execution and ownership
 
-`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Only the command name uses ASCII case folding. Arbitrary binary keys and values never pass through a text conversion. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
+`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Command names and the NX and XX option tokens use ASCII case folding. Arbitrary binary keys and values never pass through a text conversion. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
 
 | Request | Storage interaction | Response |
 | --- | --- | --- |
@@ -48,24 +88,24 @@ flowchart TD
 | [DEL](https://redis.io/docs/latest/commands/del/) `key [key ...]` | `delete_many` removes each present key once. | Integer count of removals |
 | [EXISTS](https://redis.io/docs/latest/commands/exists/) `key [key ...]` | `exists` counts every present occurrence. | Integer count of hits |
 
-For DEL and EXISTS, the dispatcher builds a temporary vector of borrowed byte slices while validating the entire list. Both calls require at least one key. A malformed last argument prevents every deletion. The request owns the bytes until the store call finishes. Only slice descriptors are allocated. Counts use `i64::try_from` and are bounded on the wire by at most 65,535 arguments after the name.
+For DEL, EXISTS and MGET, the dispatcher builds a temporary vector of borrowed byte slices while validating the entire list. All three require at least one key. A malformed last argument prevents every deletion. The request owns the bytes until the store call finishes. Only slice descriptors are allocated. Counts use `i64::try_from` and are bounded on the wire by at most 65,535 arguments after the name.
 
 The borrow ends before encoding and socket I/O. A GET hit pays O(value length) for its owned response, then the encoder writes the payload into the reusable output buffer. At that point the stored value, response and encoded bytes can coexist. A future borrowed encoding path could avoid the intermediate clone if it finishes before blocking I/O. The [Phase 4D measurements](benchmarks.md) distinguish borrowed lookups from explicit copies. They exclude networking.
 
-Only SET and DEL change the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. Each SET records one successful write and updates byte totals and peak. DEL counts actual removals. GET, EXISTS, PING and ECHO preserve statistics. An unsupported option such as NX or XX fails during arity validation, so even the store's conditional rejection counter stays unchanged.
+SET, MSET and DEL update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
 
 ### Ordering and failures
 
 A single write containing `SET user Sarthak`, `GET user`, `EXISTS user`, `DEL user`, `GET user` as five RESP2 arrays yields `+OK\r\n$7\r\nSarthak\r\n:1\r\n:1\r\n$-1\r\n`. Each complete command sees all previous successful mutations. The decoder continues with unconsumed bytes after the reply is written. A pipeline has no transaction or rollback semantics.
 
-A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed SET or DEL remains effective if the peer disconnects before receiving its reply.
+A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed SET, MSET or DEL remains effective if the peer disconnects before receiving its reply.
 
-Only one client runs at a time. The server needs no global state or synchronization. Future concurrent handlers can keep their own decoders and limit shared database access to synchronous command execution. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction, enforced memory budget or SET option support.
+Only one client runs at a time. The server needs no global state or synchronization. Future concurrent handlers can keep their own decoders and limit shared database access to synchronous command execution. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction or enforced dataset memory budget. SET supports only NX and XX options.
 
 ### Verification
 
 - `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
-- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares every key and logical byte count after each step. A second property inserts a non-bulk argument after valid DEL keys in a populated store.
+- `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Four focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence and the conditional-write membership rule.
 - `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race.
 - [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
 
@@ -134,7 +174,7 @@ The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageEr
 
 - `set_if_absent(key, value)` uses a vacant map entry. `set_if_present(key, value)` uses a single mutable lookup. These [SET NX and XX](https://redis.io/docs/latest/commands/set/) conditions return a Boolean, including true when a permitted write stores equal bytes. Both consume the owned inputs. Failed conditions drop the candidates and leave the old state intact.
 - `mget(&keys)` returns `Vec<Option<&Value>>`. Each position corresponds to one requested key, including repeated keys and missing values. The references borrow the store and outlive temporary lookup slices if needed.
-- `mset(pairs)` consumes a vector of complete owned pairs. Writes follow input order, so a later pair replaces an earlier value for the same key. A future command layer must validate all arguments before making this call. The storage method has no remaining recoverable validation step.
+- `mset(pairs)` consumes a vector of complete owned pairs. Writes follow input order, so a later pair replaces an earlier value for the same key. The dispatcher validates all arguments before making this call. The storage method has no remaining recoverable validation step.
 - With `a` and `b` present, `exists` on `[a, a, missing, b]` returns 3. `delete_many` on that list returns 2 because the second removal of `a` misses. Both take borrowed keys. Empty batches produce empty results, zero counts or no changes.
 
 See the Redis references for [MGET](https://redis.io/docs/latest/commands/mget/), [MSET](https://redis.io/docs/latest/commands/mset/), [EXISTS](https://redis.io/docs/latest/commands/exists/) and [DEL](https://redis.io/docs/latest/commands/del/). Empty batches are an internal library convenience.
@@ -249,7 +289,7 @@ For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\
 
 ### Connection-local buffers and limits
 
-The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. The largest current encoded reply is a 16 MiB payload plus 13 framing bytes. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
+The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. A single bulk reply can carry 16 MiB plus 13 framing bytes. The [MGET response budget](#mget-response-budget) applies to complete arrays. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
 
 The database outlives each connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts.
 
@@ -421,7 +461,10 @@ ferrumdb/
 │   │   ├── error.rs
 │   │   └── encoder.rs
 │   ├── command.rs
-│   ├── command/tests.rs
+│   ├── command/
+│   │   ├── strings.rs
+│   │   ├── tests.rs
+│   │   └── tests/batches.rs
 │   ├── storage.rs
 │   ├── storage/
 │   │   ├── stats.rs
@@ -441,7 +484,8 @@ ferrumdb/
 │   ├── storage_operations.rs
 │   ├── storage_properties.rs
 │   ├── storage_stats.rs
-│   └── tcp_server.rs
+│   ├── tcp_server.rs
+│   └── test_database_client.py
 ├── benches/
 │   ├── common/mod.rs
 │   └── storage.rs

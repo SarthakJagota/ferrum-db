@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 5A** connects the in-memory store to six RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 5B** adds ordered MSET and MGET batches and conditional SET writes. The server supports eight RESP2 commands on `127.0.0.1:6380`. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## Supported commands
 
@@ -18,12 +18,35 @@ Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. K
 | [EXISTS](https://redis.io/docs/latest/commands/exists/) counts each present occurrence | `EXISTS user user missing` | `:2\r\n` |
 | [DEL](https://redis.io/docs/latest/commands/del/) counts actual removals | `DEL user user missing` | `:1\r\n` |
 | GET after deletion | `GET user` | `$-1\r\n` |
+| SET if absent | `SET user Ada NX` | `+OK\r\n` |
+| SET if present | `SET user Lin XX` | `+OK\r\n` |
+| SET when the condition fails | `SET user Amy NX` | `$-1\r\n` |
+| [MSET](https://redis.io/docs/latest/commands/mset/) writes complete pairs | `MSET a 1 b 2 a 3` | `+OK\r\n` |
+| [MGET](https://redis.io/docs/latest/commands/mget/) reads in request order | `MGET a missing b a` | `*4\r\n$1\r\n3\r\n$-1\r\n$1\r\n2\r\n$1\r\n3\r\n` |
 
-An existing empty value produces `$0\r\n\r\n`. DEL and EXISTS require at least one key and ignore missing keys. Only plain `SET key value` is supported. Extra arguments, including NX and XX, fail before mutation.
+An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n` on GET or in an MGET position. DEL, EXISTS and MGET each require at least one key.
 
-The final five rows can be sent together as a pipeline. FerrumDB executes complete requests in order and writes each reply before processing the next frame. Every connection has its own incremental decoder and buffers. The dispatcher borrows the same store across connections. SET moves key and value buffers into the storage API. GET copies a stored payload once for the owned reply before encoding. SET and DEL use the store's incremental accounting. Reads, PING, ECHO and rejected commands leave the counters unchanged.
+- `SET key value` accepts one optional suffix, `NX` for absent keys or `XX` for existing keys. Options are ASCII case-insensitive. `SET k NX` stores the literal bytes `NX`. A failed condition preserves the value and records one rejection. An unknown, repeated or conflicting option produces `-ERR syntax error\r\n` without changing any counters. Expiry options, GET and KEEPTTL are unsupported.
+- `MSET key value [key value ...]` validates the entire batch before one exclusive store call. Later pairs win for repeated keys. Every pair counts as a write and the logical peak uses the completed state. No other command can observe an intermediate state. Data remains volatile.
+- `MGET key [key ...]` preserves every position, including repeats. FerrumDB caps each **encoded MGET reply at 32 MiB**, independently of the input frame limit. The server checks borrowed lengths and all RESP2 framing before copying payloads. Excess yields only `-ERR response exceeds configured limit\r\n` and the connection stays open. This local policy limits wire bytes. Stored data, response frames and network buffers can coexist in memory.
 
-A valid frame with a command error gets one bounded `-ERR` reply. The connection stays open. A malformed, oversized or truncated frame ends that connection after a best-effort error. An incomplete command never executes. A completed mutation can survive a failed reply write. See [ownership and failure boundaries](docs/architecture.md#phase-5a-core-database-commands).
+### Pipeline example
+
+Send these as consecutive RESP2 arrays on a fresh database. Replies appear in order.
+
+| Command | Logical reply |
+| --- | --- |
+| `MSET a 1 b 2` | `OK` |
+| `MGET a b missing` | `["1", "2", nil]` |
+| `SET a 10 NX` | `nil` |
+| `SET b 20 XX` | `OK` |
+| `MGET a b a` | `["1", "20", "1"]` |
+| `DEL a` | `1` |
+| `EXISTS a b` | `1` |
+
+Each connection has its own decoder and buffers. The dispatcher borrows one server-level store. SET and MSET move key and value buffers into the storage API. GET and MGET copy stored bytes into owned responses before encoding. Reads, PING, ECHO and syntax errors leave accounting unchanged. See the [batch and response design](docs/architecture.md#phase-5b-multi-key-commands-and-conditional-writes).
+
+A valid frame with a command error gets one bounded `-ERR` reply. The connection stays open. A malformed, oversized or truncated input frame ends that connection after a best-effort error. An incomplete command never executes. A completed mutation can survive a failed reply write. See [ownership and failure boundaries](docs/architecture.md#phase-5a-core-database-commands).
 
 ## Objectives
 
@@ -48,6 +71,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Per-store memory and mutation statistics with constant-time snapshots
 - [x] Reproducible in-process storage benchmarks and a measured baseline
 - [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
+- [x] Network MSET, bounded MGET and SET with NX or XX
 - [ ] Add further Redis data structures
 - [ ] Per-key TTL and automatic expiration
 - [ ] Configurable memory limits and LRU and LFU eviction policies
@@ -294,7 +318,7 @@ python examples/database_client.py
 
 The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
-The [database client](examples/database_client.py) writes a name, reads it after reconnecting, and checks a pipeline with an overwrite, binary data, an empty value, duplicate keys and a rejected SET option. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
+The [database client](examples/database_client.py) checks MSET across a reconnect and parses bounded RESP2 arrays. Its pipeline verifies ordered MGET, binary and empty values, duplicate positions, NX and XX outcomes, and recovery after an invalid batch and an unsupported option. It uses a unique prefix, removes its demo keys and verifies cleanup. Each client exits with a nonzero status on a mismatch.
 
 If `redis-cli` is installed and supports `-2`, try these RESP2 commands against a fresh local FerrumDB process. Each invocation opens its own connection.
 
@@ -307,9 +331,14 @@ redis-cli -2 -h 127.0.0.1 -p 6380 GET demo:name
 redis-cli -2 -h 127.0.0.1 -p 6380 EXISTS demo:name demo:name
 redis-cli -2 -h 127.0.0.1 -p 6380 DEL demo:name demo:name
 redis-cli -2 -h 127.0.0.1 -p 6380 GET demo:name
+redis-cli -2 -h 127.0.0.1 -p 6380 MSET demo:a 1 demo:b 2
+redis-cli -2 -h 127.0.0.1 -p 6380 MGET demo:a demo:b demo:missing
+redis-cli -2 -h 127.0.0.1 -p 6380 SET demo:a 10 NX
+redis-cli -2 -h 127.0.0.1 -p 6380 SET demo:a 10 XX
+redis-cli -2 -h 127.0.0.1 -p 6380 DEL demo:a demo:b
 ```
 
-Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply. These examples describe the supported commands. Independent Redis client interoperability remains unverified. Clients that require additional initialization commands may fail.
+Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply for the first eight calls. The remaining five return `OK`, `["1", "2", nil]`, a null reply, `OK` and `2`. These examples describe the supported commands. Independent Redis client interoperability remains unverified. Clients that require additional initialization commands may fail.
 
 ## Development checks
 
@@ -326,16 +355,17 @@ Run `cargo test --lib command::tests` to check dispatch without sockets or `carg
 
 ### Command properties
 
-`cargo test --test command_properties` checks fragmented pipelines against a four-slot model and verifies that invalid DEL arguments preserve every key. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
+`cargo test --test command_properties` checks fragmented pipelines against sequential execution and an independent four-slot model. Other properties cover ordered batches, NX and XX membership, and invalid MSET and DEL requests. A sixth property in the command unit tests compares the predicted MGET size with actual encoded bytes. Run `python -B tests/test_database_client.py` for the demonstration parser checks. Each property defaults to 256 cases with seed `314159`. To run 2,000 cases per property in PowerShell, use a separate terminal or clear the settings afterward.
 
 ```powershell
 $env:PROPTEST_RNG_SEED = '271828'
 $env:PROPTEST_CASES = '2000'
 cargo test --release --test command_properties
+cargo test --release --lib command::tests::batches::predicted_bulk_array_size_matches_encoding -- --exact
 Remove-Item Env:PROPTEST_RNG_SEED, Env:PROPTEST_CASES
 ```
 
-In Git Bash use `PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000 cargo test --release --test command_properties`. Keep useful failure seeds in `tests/command_properties.proptest-regressions`.
+In Git Bash prefix each Cargo invocation with `PROPTEST_RNG_SEED=271828 PROPTEST_CASES=2000`. Keep useful failure seeds in `tests/command_properties.proptest-regressions`.
 
 ### Storage tests
 
@@ -389,6 +419,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3 and SET options are unsupported.
+FerrumDB is a development project implementing a small Redis command subset. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX and SET options beyond NX and XX are unsupported.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
