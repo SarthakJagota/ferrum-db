@@ -104,7 +104,7 @@ impl Store {
     }
 }
 
-fn parse_integer(bytes: &[u8]) -> Result<i64, StorageError> {
+pub(crate) fn parse_integer(bytes: &[u8]) -> Result<i64, StorageError> {
     // The longest representation is i64::MIN. Restrict the prefix before
     // parsing because Rust also accepts a leading plus, leading zeros and -0.
     if bytes.len() > 20 || !matches!(bytes, b"0" | [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..]) {

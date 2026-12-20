@@ -3,6 +3,7 @@
 use crate::protocol::Frame;
 use crate::storage::Store;
 
+mod integers;
 mod strings;
 
 /// FerrumDB's per-MGET encoded reply budget, independent of request limits.
@@ -80,6 +81,8 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
         strings::mset(store, args)
     } else if name.eq_ignore_ascii_case(b"GET") {
         strings::get(store, args.as_slice())
+    } else if let Some(command) = integers::IntegerCommand::identify(&name) {
+        command.execute(store, args)
     } else {
         // Never interpolate arbitrary command bytes into a single-line error.
         Frame::Error("ERR unknown command".into())

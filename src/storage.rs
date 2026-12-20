@@ -53,6 +53,7 @@ mod strings;
 use stats::Accounting;
 pub use stats::StorageStats;
 pub use strings::StorageError;
+pub(crate) use strings::parse_integer;
 
 /// A database value. Strings hold arbitrary bytes, including invalid UTF-8.
 #[derive(Debug, PartialEq, Eq)]
