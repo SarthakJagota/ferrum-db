@@ -79,6 +79,23 @@ def check(reader, label, expected):
     print(f"{label} -> {actual!r}")
 
 
+def show_info(client, reader, label, *sections):
+    """Display the returned bulk payload, checking section selection and order."""
+    client.sendall(request(b"INFO", *sections))
+    body = read_reply(reader)
+    if not isinstance(body, bytes):
+        raise ValueError(f"{label} expected an INFO bulk string")
+    supported = (b"Server", b"Memory", b"Stats", b"Keyspace")
+    names = {name.upper() for name in sections}
+    all_sections = not names or bool(names & {b"ALL", b"DEFAULT", b"EVERYTHING"})
+    expected = [name for name in supported if all_sections or name.upper() in names]
+    headers = [line[2:] for line in body.split(b"\r\n") if line.startswith(b"# ")]
+    if headers != expected:
+        raise ValueError(f"{label} expected {expected!r}, received {headers!r}")
+    print(label)
+    print(body.decode("ascii").replace("\r\n", "\n"), end="")
+
+
 def main():
     prefix = b"ferrumdb:demo:" + uuid4().hex.encode("ascii") + b":"
     name, blob, empty = (prefix + k for k in (b"name", b"blob", b"empty"))
@@ -92,6 +109,7 @@ def main():
     binary = b"\x00\xff\r\n\x80"
     try:
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
+            show_info(client, reader, "A INFO before insertion")
             client.sendall(request(b"PING"))
             check(reader, "A PING", "+PONG")
             client.sendall(request(b"EXISTS", *keys))
@@ -122,6 +140,8 @@ def main():
             check(reader, "A MSET with duplicate", "+OK")
             client.sendall(request(b"DECR", counter))
             check(reader, "A DECR missing counter", -1)
+            show_info(client, reader, "A INFO MEMORY after insertion", b"MEMORY")
+            show_info(client, reader, "A INFO KEYSPACE after insertion", b"KEYSPACE")
 
         with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
             client.sendall(request(b"GET", name))
@@ -186,6 +206,8 @@ def main():
             client.sendall(b"".join(request(*args) for args, _, _ in pipeline))
             for _, label, expected in pipeline:
                 check(reader, f"B pipeline {label}", expected)
+            show_info(client, reader, "B INFO STATS after pipeline", b"STATS")
+            show_info(client, reader, "B INFO KEYSPACE SERVER", b"KEYSPACE", b"SERVER")
     finally:
         # Start cleanup only after confirming the unique keys were absent.
         if baseline is not None:
@@ -197,6 +219,7 @@ def main():
                 check(reader, "Cleanup remaining keys", 0)
                 client.sendall(request(b"DBSIZE"))
                 check(reader, "Cleanup restored initial DBSIZE", baseline)
+                show_info(client, reader, "Cleanup INFO MEMORY after deletion", b"MEMORY")
 
 
 if __name__ == "__main__":

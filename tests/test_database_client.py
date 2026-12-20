@@ -4,7 +4,7 @@ import io
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 import database_client as demo
@@ -16,6 +16,21 @@ class ShortReader(io.BytesIO):
 
 
 class ReplyTests(unittest.TestCase):
+    def test_info_bulk_preserves_headers_and_next_reply(self):
+        body = b"# Server\r\ntcp_port:6380\r\n\r\n# Keyspace\r\n"
+        reader = io.BytesIO(b"$" + str(len(body)).encode() + b"\r\n" + body + b"\r\n+PONG\r\n")
+        client = Mock()
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            demo.show_info(client, reader, "filtered", b"KEYSPACE", b"server", b"SERVER")
+        client.sendall.assert_called_once_with(demo.request(b"INFO", b"KEYSPACE", b"server", b"SERVER"))
+        self.assertEqual(output.getvalue(), "filtered\n# Server\ntcp_port:6380\n\n# Keyspace\n")
+        self.assertEqual(demo.read_reply(reader), "+PONG")
+
+    def test_info_rejects_non_bulk_or_unexpected_sections(self):
+        for wire in (b"-ERR unknown command\r\n", b"$0\r\n\r\n", b"$12\r\n# Keyspace\r\n\r\n"):
+            with self.subTest(wire=wire), self.assertRaises(ValueError):
+                demo.show_info(Mock(), io.BytesIO(wire), "memory", b"MEMORY")
+
     def test_one_byte_reads_preserve_array_positions_and_pipeline_boundaries(self):
         wire = (b"*6\r\n+OK\r\n-ERR syntax error\r\n:2\r\n$-1\r\n$0\r\n\r\n"
                 b"*2\r\n$4\r\n\x00\xff\r\n\r\n*-1\r\n+PONG\r\n")
