@@ -1,5 +1,8 @@
 use super::*;
 use crate::protocol::{decode, encode};
+use crate::storage::Value;
+
+mod batches;
 
 fn bulk(bytes: &[u8]) -> Frame {
     Frame::BulkString(bytes.to_vec())
@@ -285,18 +288,28 @@ fn invalid_arities_and_set_options_preserve_the_previous_value() {
     let mut store = Store::new();
     assert_eq!(send(&mut store, &[b"SET", b"k", b"old"]), ok());
     let before = store.stats();
-    for parts in [
-        &[b"SET".as_slice()][..],
-        &[b"SET", b"k"],
-        &[b"SET", b"k", b"new", b"extra"],
-        &[b"SET", b"k", b"new", b"NX"],
-        &[b"SET", b"k", b"new", b"XX"],
-        &[b"SET", b"missing", b"v", b"NX"],
-    ] {
+    for parts in [&[b"SET".as_slice()][..], &[b"SET", b"k"]] {
         assert_error(
             send(&mut store, parts),
             "ERR wrong number of arguments for 'set' command",
         );
+    }
+    for parts in [
+        &[b"SET".as_slice(), b"k", b"new", b"extra"][..],
+        &[b"SET", b"k", b"new", b"NX", b"XX"],
+        &[b"SET", b"k", b"new", b"XX", b"NX"],
+        &[b"SET", b"k", b"new", b"NX", b"NX"],
+        &[b"SET", b"k", b"new", b"XX", b"XX"],
+        &[b"SET", b"k", b"new", b"EX", b"10"],
+        &[b"SET", b"k", b"new", b"PX", b"1000"],
+        &[b"SET", b"k", b"new", b"GET"],
+        &[b"SET", b"k", b"new", b"KEEPTTL"],
+        &[b"SET", b"missing", b"v", b"UNKNOWN"],
+        &[b"SET", b"k", b"new", b"\xff\r\n"],
+    ] {
+        assert_error(send(&mut store, parts), "ERR syntax error");
+        assert_eq!(store.stats(), before);
+        assert_eq!(send(&mut store, &[b"GET", b"k"]), bulk(b"old"));
     }
     for (cmd, name) in [
         (b"GET".as_slice(), "get"),
@@ -330,6 +343,7 @@ fn non_bulk_arguments_are_rejected_before_any_mutation() {
         vec![bulk(b"DEL"), bulk(b"a"), Frame::NullBulkString, bulk(b"b")],
         vec![bulk(b"EXISTS"), bulk(b"a"), Frame::NullArray],
         vec![bulk(b"SET"), bulk(b"a"), Frame::Integer(1)],
+        vec![bulk(b"SET"), bulk(b"a"), bulk(b"v"), Frame::NullBulkString],
         vec![bulk(b"SET"), Frame::NullBulkString, bulk(b"new")],
         vec![bulk(b"GET"), Frame::Array(vec![])],
     ] {

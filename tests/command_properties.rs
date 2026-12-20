@@ -8,7 +8,28 @@ use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed, TestCaseResult};
 
 const KEYS: [&[u8]; 4] = [b"", b"k", b"K", b"\x00\xff\r\n"];
-type Model = [Option<Vec<u8>>; KEYS.len()];
+#[derive(Default)]
+struct Model {
+    slots: [Option<Vec<u8>>; KEYS.len()],
+    writes: u64,
+    deletions: u64,
+    rejections: u64,
+    peak: usize,
+}
+
+impl Model {
+    fn put(&mut self, k: usize, v: &[u8]) {
+        self.slots[k] = Some(v.to_vec());
+        self.writes += 1;
+    }
+
+    fn logical_bytes(&self) -> usize {
+        KEYS.iter()
+            .zip(&self.slots)
+            .filter_map(|(key, slot)| slot.as_ref().map(|v| key.len() + v.len()))
+            .sum()
+    }
+}
 
 fn config() -> ProptestConfig {
     let mut config = ProptestConfig::default();
@@ -29,7 +50,11 @@ enum Step {
     Exists(Vec<usize>),
     Ping(Option<Vec<u8>>),
     Echo(Vec<u8>),
-    UnsupportedSet(usize, Vec<u8>, bool),
+    Conditional(usize, Vec<u8>, bool),
+    UnsupportedSet(usize, Vec<u8>),
+    Mset(Vec<(usize, Vec<u8>)>),
+    Mget(Vec<usize>),
+    InvalidMset(Vec<(usize, Vec<u8>)>),
     InvalidDel(Vec<usize>),
 }
 
@@ -45,6 +70,10 @@ fn indices() -> impl Strategy<Value = Vec<usize>> {
     vec(0..KEYS.len(), 1..=8)
 }
 
+fn pairs() -> impl Strategy<Value = Vec<(usize, Vec<u8>)>> {
+    vec((0..KEYS.len(), payload()), 1..=8)
+}
+
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         5 => (0..KEYS.len(), payload()).prop_map(|(k, v)| Step::Set(k, v)),
@@ -53,7 +82,11 @@ fn step() -> impl Strategy<Value = Step> {
         2 => indices().prop_map(Step::Exists),
         1 => proptest::option::of(payload()).prop_map(Step::Ping),
         1 => payload().prop_map(Step::Echo),
-        1 => (0..KEYS.len(), payload(), any::<bool>()).prop_map(|(k, v, nx)| Step::UnsupportedSet(k, v, nx)),
+        4 => (0..KEYS.len(), payload(), any::<bool>()).prop_map(|(k, v, nx)| Step::Conditional(k, v, nx)),
+        1 => (0..KEYS.len(), payload()).prop_map(|(k, v)| Step::UnsupportedSet(k, v)),
+        3 => pairs().prop_map(Step::Mset),
+        3 => indices().prop_map(Step::Mget),
+        1 => pairs().prop_map(Step::InvalidMset),
         1 => indices().prop_map(Step::InvalidDel),
     ]
 }
@@ -81,7 +114,23 @@ fn request(step: &Step) -> Frame {
         Step::Ping(None) => vec![bulk(b"PING")],
         Step::Ping(Some(v)) => vec![bulk(b"Ping"), bulk(v)],
         Step::Echo(v) => vec![bulk(b"ECHO"), bulk(v)],
-        Step::UnsupportedSet(k, v, nx) => vec![
+        Step::Mset(pairs) | Step::InvalidMset(pairs) => {
+            let mut items = vec![bulk(b"mSet")];
+            for (k, v) in pairs {
+                items.extend([bulk(KEYS[*k]), bulk(v)]);
+            }
+            if matches!(step, Step::InvalidMset(_)) {
+                items.push(bulk(b"unpaired"));
+            }
+            items
+        }
+        Step::Mget(keys) => {
+            let mut items = vec![bulk(b"MgEt")];
+            items.extend(keys.iter().map(|&k| bulk(KEYS[k])));
+            items
+        }
+        Step::UnsupportedSet(k, v) => vec![bulk(b"SET"), bulk(KEYS[*k]), bulk(v), bulk(b"GET")],
+        Step::Conditional(k, v, nx) => vec![
             bulk(b"SET"),
             bulk(KEYS[*k]),
             bulk(v),
@@ -93,45 +142,86 @@ fn request(step: &Step) -> Frame {
 
 // Only the generated slot numbers drive this oracle. It never calls Store,
 // interprets wire bytes or consults the actual reply.
-fn expected(step: &Step, slots: &mut Model) -> Frame {
-    match step {
+fn expected(step: &Step, model: &mut Model) -> Frame {
+    let reply = match step {
         Step::Set(k, v) => {
-            slots[*k] = Some(v.clone());
+            model.put(*k, v);
             Frame::SimpleString("OK".into())
         }
-        Step::Get(k) => slots[*k].as_deref().map_or(Frame::NullBulkString, bulk),
+        Step::Get(k) => model.slots[*k]
+            .as_deref()
+            .map_or(Frame::NullBulkString, bulk),
+        Step::Mset(pairs) => {
+            for (k, v) in pairs {
+                model.put(*k, v);
+            }
+            Frame::SimpleString("OK".into())
+        }
+        Step::Mget(keys) => Frame::Array(
+            keys.iter()
+                .map(|&k| {
+                    model.slots[k]
+                        .as_deref()
+                        .map_or(Frame::NullBulkString, bulk)
+                })
+                .collect(),
+        ),
+        Step::Conditional(k, v, nx) => {
+            if model.slots[*k].is_none() == *nx {
+                model.put(*k, v);
+                Frame::SimpleString("OK".into())
+            } else {
+                model.rejections += 1;
+                Frame::NullBulkString
+            }
+        }
+        Step::InvalidMset(_) => {
+            Frame::Error("ERR wrong number of arguments for 'mset' command".into())
+        }
         Step::Del(keys) => {
             let mut removed = 0;
             for &k in keys {
-                if slots[k].take().is_some() {
+                if model.slots[k].take().is_some() {
+                    model.deletions += 1;
                     removed += 1;
                 }
             }
             Frame::Integer(removed)
         }
-        Step::Exists(keys) => {
-            Frame::Integer(keys.iter().map(|&k| i64::from(slots[k].is_some())).sum())
-        }
+        Step::Exists(keys) => Frame::Integer(
+            keys.iter()
+                .map(|&k| i64::from(model.slots[k].is_some()))
+                .sum(),
+        ),
         Step::Ping(None) => Frame::SimpleString("PONG".into()),
         Step::Ping(Some(v)) | Step::Echo(v) => bulk(v),
-        Step::UnsupportedSet(..) => {
-            Frame::Error("ERR wrong number of arguments for 'set' command".into())
-        }
+        Step::UnsupportedSet(..) => Frame::Error("ERR syntax error".into()),
         Step::InvalidDel(_) => Frame::Error("ERR arguments must be bulk strings".into()),
-    }
+    };
+    model.peak = model.peak.max(model.logical_bytes());
+    reply
 }
 
-fn compare(store: &Store, slots: &Model) -> TestCaseResult {
+fn compare(store: &Store, model: &Model) -> TestCaseResult {
+    let slots = &model.slots;
     prop_assert_eq!(store.len(), slots.iter().flatten().count());
-    let mut bytes = 0;
+    let mut retained_values = 0;
     for (key, slot) in KEYS.iter().zip(slots) {
         let actual = store.get(key).map(|Value::String(v)| v);
         prop_assert_eq!(actual, slot.as_ref());
-        if let Some(value) = slot {
-            bytes += key.len() + value.len();
+        if let Some(value) = actual {
+            retained_values += value.capacity();
         }
     }
-    prop_assert_eq!(store.stats().dataset_bytes(), bytes);
+    let stats = store.stats();
+    prop_assert_eq!(stats.key_count, store.len());
+    prop_assert_eq!(stats.dataset_bytes(), model.logical_bytes());
+    prop_assert_eq!(stats.value_capacity_bytes, retained_values);
+    prop_assert_eq!(stats.peak_dataset_bytes, model.peak);
+    prop_assert_eq!(stats.successful_writes, model.writes);
+    prop_assert_eq!(stats.successful_deletions, model.deletions);
+    prop_assert_eq!(stats.rejected_conditional_writes, model.rejections);
+    prop_assert_eq!(stats.failed_mutations, 0);
     Ok(())
 }
 
@@ -149,7 +239,8 @@ proptest! {
         }
         let mut decoder = IncrementalDecoder::new();
         let mut store = Store::new();
-        let mut slots = Model::default();
+        let mut model = Model::default();
+        let mut sequential = Store::new();
         let mut index = 0;
         for mut chunk in pipeline.chunks(chunk_size) {
             while !chunk.is_empty() {
@@ -161,14 +252,16 @@ proptest! {
                     let step = &steps[index];
                     let before = store.stats();
                     let reply = execute(frame, &mut store);
+                    prop_assert_eq!(&reply, &execute(request(step), &mut sequential));
                     let mut wire = Vec::new();
                     encode(&reply, &mut wire)?;
-                    let reference = expected(step, &mut slots);
+                    let reference = expected(step, &mut model);
                     prop_assert_eq!(decode(&wire)?, Some((reference, wire.len())), "step {}", index);
-                    if !matches!(step, Step::Set(..) | Step::Del(_)) {
+                    if !matches!(step, Step::Set(..) | Step::Del(_) | Step::Conditional(..) | Step::Mset(_)) {
                         prop_assert_eq!(store.stats(), before);
                     }
-                    compare(&store, &slots)?;
+                    compare(&store, &model)?;
+                    compare(&sequential, &model)?;
                     index += 1;
                 }
             }
@@ -204,6 +297,93 @@ proptest! {
         prop_assert_eq!(store.stats(), before);
         for (i, v) in values.into_iter().enumerate() {
             prop_assert_eq!(execute(request(&Step::Get(i)), &mut store), Frame::BulkString(v));
+        }
+    }
+
+    #[test]
+    fn mset_and_mget_match_ordered_single_commands(
+        mut writes in pairs(),
+        mut reads in indices(),
+        last in payload(),
+    ) {
+        let mut batch = Store::new();
+        let mut singles = Store::new();
+        let repeated = writes[0].0;
+        writes.push((repeated, last));
+        reads.insert(0, repeated);
+        reads.push(repeated);
+        for (k, v) in &writes {
+            let cmd = request(&Step::Set(*k, v.clone()));
+            prop_assert_eq!(execute(cmd, &mut singles), Frame::SimpleString("OK".into()));
+        }
+        prop_assert_eq!(execute(request(&Step::Mset(writes)), &mut batch), Frame::SimpleString("OK".into()));
+        for key in KEYS {
+            prop_assert_eq!(batch.get(key), singles.get(key));
+        }
+        let before = batch.stats();
+        prop_assert_eq!(before.successful_writes, singles.stats().successful_writes);
+        prop_assert_eq!(before.peak_dataset_bytes, before.dataset_bytes());
+        let results = reads.iter().map(|&k| execute(request(&Step::Get(k)), &mut singles)).collect();
+        prop_assert_eq!(execute(request(&Step::Mget(reads)), &mut batch), Frame::Array(results));
+        prop_assert_eq!(batch.stats(), before);
+    }
+
+    #[test]
+    fn conditions_apply_exactly_on_matching_membership(
+        key in 0..KEYS.len(),
+        initial in proptest::option::of(payload()),
+        candidate in payload(),
+        nx in any::<bool>(),
+    ) {
+        let mut store = Store::new();
+        if let Some(v) = &initial {
+            store.set(KEYS[key].to_vec(), Value::String(v.clone()));
+        }
+        let before = store.stats();
+        let applied = if nx { initial.is_none() } else { initial.is_some() };
+        let cmd = request(&Step::Conditional(key, candidate.clone(), nx));
+        let reply = execute(cmd, &mut store);
+        if applied {
+            prop_assert_eq!(reply, Frame::SimpleString("OK".into()));
+            let stored = Value::String(candidate);
+            prop_assert_eq!(store.get(KEYS[key]), Some(&stored));
+            prop_assert_eq!(store.stats().successful_writes, before.successful_writes + 1);
+            prop_assert_eq!(store.stats().rejected_conditional_writes, 0);
+        } else {
+            prop_assert_eq!(reply, Frame::NullBulkString);
+            let old = initial.map(Value::String);
+            prop_assert_eq!(store.get(KEYS[key]), old.as_ref());
+            let mut expected = before;
+            expected.rejected_conditional_writes += 1;
+            // The underlying map can reserve space even when an entry is occupied.
+            expected.map_capacity = store.stats().map_capacity;
+            prop_assert_eq!(store.stats(), expected);
+        }
+    }
+
+    #[test]
+    fn invalid_mset_after_valid_pairs_preserves_all_data(
+        writes in pairs(),
+        values in vec(payload(), KEYS.len()),
+        odd in any::<bool>(),
+    ) {
+        let mut store = Store::new();
+        for (key, value) in KEYS.iter().zip(&values) {
+            store.set(key.to_vec(), Value::String(value.clone()));
+        }
+        let before = store.stats();
+        let Frame::Array(mut items) = request(&Step::InvalidMset(writes)) else { unreachable!() };
+        let error = if odd {
+            "ERR wrong number of arguments for 'mset' command"
+        } else {
+            items.push(Frame::NullBulkString);
+            "ERR arguments must be bulk strings"
+        };
+        prop_assert_eq!(execute(Frame::Array(items), &mut store), Frame::Error(error.into()));
+        prop_assert_eq!(store.stats(), before);
+        for (key, v) in KEYS.iter().zip(values) {
+            let stored = Value::String(v);
+            prop_assert_eq!(store.get(key), Some(&stored));
         }
     }
 }

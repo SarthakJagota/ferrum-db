@@ -359,7 +359,7 @@ fn one_write_executes_mutations_errors_and_duplicate_keys_in_order() {
             request(&[b"GET", b"a"]),
             request(&[b"SET", b"a", b"new"]),
             request(&[b"SET", b"b", b"two"]),
-            request(&[b"SET", b"a", b"bad", b"XX"]),
+            request(&[b"SET", b"a", b"bad", b"GET"]),
             request(&[b"GET", b"a"]),
             request(&[b"EXISTS", b"a", b"a", b"b", b"missing"]),
             request(&[b"DEL", b"a", b"a", b"missing", b"b"]),
@@ -371,7 +371,7 @@ fn one_write_executes_mutations_errors_and_duplicate_keys_in_order() {
             &mut client,
             &pipeline,
             b"+OK\r\n$3\r\nold\r\n+OK\r\n+OK\r\n\
-            -ERR wrong number of arguments for 'set' command\r\n$3\r\nnew\r\n\
+            -ERR syntax error\r\n$3\r\nnew\r\n\
             :3\r\n:2\r\n:0\r\n$-1\r\n",
         );
         exchange(&mut client, PING, PONG);
@@ -464,6 +464,140 @@ fn round_trips_a_mebibyte_without_duplex_backpressure() {
         read_reply(&mut client, b"$1048576\r\n");
         read_reply(&mut client, &payload);
         read_reply(&mut client, b"\r\n");
+        exchange(&mut client, PING, PONG);
+    });
+}
+
+#[test]
+fn ordered_batch_pipeline_exposes_writes_and_conditional_rejections() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"MSET", b"a", b"1", b"b", b"2"]),
+            request(&[b"MGET", b"a", b"b", b"missing"]),
+            request(&[b"SET", b"a", b"10", b"NX"]),
+            request(&[b"SET", b"b", b"20", b"XX"]),
+            request(&[b"MGET", b"a", b"b", b"a"]),
+            request(&[b"DEL", b"a"]),
+            request(&[b"EXISTS", b"a", b"b"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n*3\r\n$1\r\n1\r\n$1\r\n2\r\n$-1\r\n$-1\r\n+OK\r\n\
+              *3\r\n$1\r\n1\r\n$2\r\n20\r\n$1\r\n1\r\n:1\r\n:1\r\n",
+        );
+    });
+}
+
+#[test]
+fn conditional_writes_observe_prior_clients_and_leave_missing_keys_absent() {
+    with_server(|[mut first, mut second, mut third]| {
+        exchange(
+            &mut first,
+            &request(&[b"set", b"k", b"one", b"Nx"]),
+            b"+OK\r\n",
+        );
+        drop(first);
+        let pipeline = [
+            request(&[b"SET", b"k", b"bad", b"nx"]),
+            request(&[b"SET", b"missing", b"bad", b"xX"]),
+            request(&[b"MGET", b"k", b"missing"]),
+            request(&[b"SeT", b"k", b"two", b"xx"]),
+        ]
+        .concat();
+        exchange(
+            &mut second,
+            &pipeline,
+            b"$-1\r\n$-1\r\n*2\r\n$3\r\none\r\n$-1\r\n+OK\r\n",
+        );
+        drop(second);
+        exchange(
+            &mut third,
+            &request(&[b"MGET", b"missing", b"k"]),
+            b"*2\r\n$-1\r\n$3\r\ntwo\r\n",
+        );
+    });
+}
+
+#[test]
+fn fragmented_batches_preserve_binary_empty_and_duplicate_positions() {
+    with_server(|[mut client]| {
+        let binary = b"\0\xff\r\n";
+        let data = b"\x80\0\r\n";
+        let payload: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        let set = request(&[
+            b"mSeT", binary, b"old", b"", b"", binary, data, b"large", &payload,
+        ]);
+        for chunk in set.chunks(127) {
+            client.write_all(chunk).unwrap();
+        }
+        read_reply(&mut client, b"+OK\r\n");
+        exchange(
+            &mut client,
+            &request(&[b"GET", binary]),
+            b"$4\r\n\x80\0\r\n\r\n",
+        );
+        let get = request(&[b"mget", b"", binary, b"none", binary, b"large"]);
+        for byte in get {
+            client.write_all(&[byte]).unwrap();
+        }
+        read_reply(
+            &mut client,
+            b"*5\r\n$0\r\n\r\n$4\r\n\x80\0\r\n\r\n$-1\r\n$4\r\n\x80\0\r\n\r\n$8192\r\n",
+        );
+        read_reply(&mut client, &payload);
+        read_reply(&mut client, b"\r\n");
+    });
+}
+
+#[test]
+fn invalid_batches_and_options_do_not_consume_following_requests() {
+    with_server(|[mut client]| {
+        let pipeline = [
+            request(&[b"SET", b"a", b"old"]),
+            request(&[b"MSET", b"a", b"bad", b"b"]),
+            b"*5\r\n$4\r\nMSET\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n:2\r\n".to_vec(),
+            request(&[b"SET", b"a", b"bad", b"NX", b"XX"]),
+            request(&[b"MGET", b"a", b"b"]),
+            request(&[b"MSET", b"a", b"new", b"b", b"ok"]),
+            request(&[b"GET", b"a"]),
+        ]
+        .concat();
+        exchange(
+            &mut client,
+            &pipeline,
+            b"+OK\r\n-ERR wrong number of arguments for 'mset' command\r\n\
+            -ERR arguments must be bulk strings\r\n-ERR syntax error\r\n\
+            *2\r\n$3\r\nold\r\n$-1\r\n+OK\r\n$3\r\nnew\r\n",
+        );
+    });
+}
+
+#[test]
+fn oversized_mget_returns_only_an_error_then_the_pipeline_continues() {
+    with_server(|[mut client]| {
+        let data = vec![0xff; 65_536];
+        exchange(&mut client, &request(&[b"SET", b"blob", &data]), b"+OK\r\n");
+        let mut args = vec![b"MGET".as_slice()];
+        args.extend(std::iter::repeat_n(b"blob".as_slice(), 512));
+        let oversized = request(&args);
+        assert!(oversized.len() > 4096);
+        let pipeline = [
+            request(&[b"MGET", b"x"]),
+            oversized,
+            request(&[b"MGET", b"blob"]),
+            request(&[b"SET", b"blob", b"v", b"XX"]),
+            request(&[b"MGET", b"blob", b"x"]),
+        ]
+        .concat();
+        client.write_all(&pipeline).unwrap();
+        read_reply(
+            &mut client,
+            b"*1\r\n$-1\r\n-ERR response exceeds configured limit\r\n*1\r\n$65536\r\n",
+        );
+        read_reply(&mut client, &data);
+        read_reply(&mut client, b"\r\n+OK\r\n*2\r\n$1\r\nv\r\n$-1\r\n");
         exchange(&mut client, PING, PONG);
     });
 }

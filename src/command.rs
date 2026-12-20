@@ -1,7 +1,12 @@
 //! Execute complete RESP2 requests without depending on a socket.
 
 use crate::protocol::Frame;
-use crate::storage::{Store, Value};
+use crate::storage::Store;
+
+mod strings;
+
+/// FerrumDB's per-MGET encoded reply budget, independent of request limits.
+pub const MAX_RESPONSE_SIZE: usize = 32 * 1024 * 1024;
 
 /// Consume a complete request. The reply owns its bytes, so the borrow of
 /// the database ends before the caller encodes or writes the response.
@@ -15,9 +20,16 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
     };
 
     let delete = name.eq_ignore_ascii_case(b"DEL");
-    if delete || name.eq_ignore_ascii_case(b"EXISTS") {
+    let mget = name.eq_ignore_ascii_case(b"MGET");
+    if delete || mget || name.eq_ignore_ascii_case(b"EXISTS") {
         if args.len() == 0 {
-            return wrong_arity(if delete { "del" } else { "exists" });
+            return wrong_arity(if delete {
+                "del"
+            } else if mget {
+                "mget"
+            } else {
+                "exists"
+            });
         }
         // Borrow the request buffers. Validate even the last key before
         // calling delete_many, so a bad argument cannot cause a partial DEL.
@@ -27,6 +39,9 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
                 return invalid_argument();
             };
             keys.push(key.as_slice());
+        }
+        if mget {
+            return strings::mget(store, &keys, MAX_RESPONSE_SIZE);
         }
         let count = if delete {
             store.delete_many(&keys)
@@ -60,21 +75,11 @@ pub fn execute(request: Frame, store: &mut Store) -> Frame {
             _ => wrong_arity("echo"),
         }
     } else if name.eq_ignore_ascii_case(b"SET") {
-        let (Some(Frame::BulkString(key)), Some(Frame::BulkString(value)), None) =
-            (args.next(), args.next(), args.next())
-        else {
-            return wrong_arity("set");
-        };
-        store.set(key, Value::String(value));
-        Frame::SimpleString("OK".into())
+        strings::set(store, args)
+    } else if name.eq_ignore_ascii_case(b"MSET") {
+        strings::mset(store, args)
     } else if name.eq_ignore_ascii_case(b"GET") {
-        let [Frame::BulkString(key)] = args.as_slice() else {
-            return wrong_arity("get");
-        };
-        match store.get(key) {
-            Some(Value::String(bytes)) => Frame::BulkString(bytes.clone()),
-            None => Frame::NullBulkString,
-        }
+        strings::get(store, args.as_slice())
     } else {
         // Never interpolate arbitrary command bytes into a single-line error.
         Frame::Error("ERR unknown command".into())
