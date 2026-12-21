@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>p99.9 latency by concurrency</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">p99.9 latency by concurrency</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · 3 runs per setting · 32,434,660 replies · GET uses 10,000 keys × 64 B</text>
+<text x="119" y="131" font-size="14" text-anchor="start">Latency (µs) · log scale</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">10</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">100</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">1,000</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">10,000</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.0" font-size="13" text-anchor="end">1e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1e+06</text>
+<text x="175.71428571428572" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="295.1428571428571" y="459" font-size="14" text-anchor="middle">4</text>
+<text x="414.57142857142856" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">12</text>
+<text x="653.4285714285714" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="772.8571428571429" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="892.2857142857143" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">PING</text>
+<path d="M148.71 368.08 L148.71 363.97" stroke="#0066bd" stroke-width="2"/>
+<path d="M143.71 368.08 L153.71 368.08" stroke="#0066bd" stroke-width="2"/>
+<path d="M143.71 363.97 L153.71 363.97" stroke="#0066bd" stroke-width="2"/>
+<circle cx="148.71" cy="367.17" r="4.6" fill="#0066bd" opacity="1"><title>PING · 1 · 143.8</title></circle>
+<path d="M268.14 377.25 L268.14 365.01" stroke="#0066bd" stroke-width="2"/>
+<path d="M263.14 377.25 L273.14 377.25" stroke="#0066bd" stroke-width="2"/>
+<path d="M263.14 365.01 L273.14 365.01" stroke="#0066bd" stroke-width="2"/>
+<circle cx="268.14" cy="366.88" r="4.6" fill="#0066bd" opacity="1"><title>PING · 4 · 145.5</title></circle>
+<path d="M387.57 367.20 L387.57 360.11" stroke="#0066bd" stroke-width="2"/>
+<path d="M382.57 367.20 L392.57 367.20" stroke="#0066bd" stroke-width="2"/>
+<path d="M382.57 360.11 L392.57 360.11" stroke="#0066bd" stroke-width="2"/>
+<circle cx="387.57" cy="365.58" r="4.6" fill="#0066bd" opacity="1"><title>PING · 8 · 153.5</title></circle>
+<path d="M507.00 316.20 L507.00 304.33" stroke="#0066bd" stroke-width="2"/>
+<path d="M502.00 316.20 L512.00 316.20" stroke="#0066bd" stroke-width="2"/>
+<path d="M502.00 304.33 L512.00 304.33" stroke="#0066bd" stroke-width="2"/>
+<circle cx="507.00" cy="313.47" r="4.6" fill="#0066bd" opacity="1"><title>PING · 12 · 1,308.1</title></circle>
+<path d="M626.43 274.27 L626.43 265.93" stroke="#0066bd" stroke-width="2"/>
+<path d="M621.43 274.27 L631.43 274.27" stroke="#0066bd" stroke-width="2"/>
+<path d="M621.43 265.93 L631.43 265.93" stroke="#0066bd" stroke-width="2"/>
+<circle cx="626.43" cy="273.23" r="4.6" fill="#0066bd" opacity="1"><title>PING · 16 · 6,842.7</title></circle>
+<path d="M745.86 232.93 L745.86 226.90" stroke="#0066bd" stroke-width="2"/>
+<path d="M740.86 232.93 L750.86 232.93" stroke="#0066bd" stroke-width="2"/>
+<path d="M740.86 226.90 L750.86 226.90" stroke="#0066bd" stroke-width="2"/>
+<circle cx="745.86" cy="232.72" r="4.6" fill="#0066bd" opacity="1"><title>PING · 32 · 36,191</title></circle>
+<path d="M865.29 205.87 L865.29 202.09" stroke="#0066bd" stroke-width="2"/>
+<path d="M860.29 205.87 L870.29 205.87" stroke="#0066bd" stroke-width="2"/>
+<path d="M860.29 202.09 L870.29 202.09" stroke="#0066bd" stroke-width="2"/>
+<circle cx="865.29" cy="205.20" r="4.6" fill="#0066bd" opacity="1"><title>PING · 64 · 1.1219e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">GET</text>
+<path d="M166.71 364.54 L166.71 360.54" stroke="#bd4904" stroke-width="2"/>
+<path d="M161.71 364.54 L171.71 364.54" stroke="#bd4904" stroke-width="2"/>
+<path d="M161.71 360.54 L171.71 360.54" stroke="#bd4904" stroke-width="2"/>
+<circle cx="166.71" cy="364.48" r="4.6" fill="#bd4904" opacity="1"><title>GET · 1 · 160.6</title></circle>
+<path d="M286.14 373.11 L286.14 364.92" stroke="#bd4904" stroke-width="2"/>
+<path d="M281.14 373.11 L291.14 373.11" stroke="#bd4904" stroke-width="2"/>
+<path d="M281.14 364.92 L291.14 364.92" stroke="#bd4904" stroke-width="2"/>
+<circle cx="286.14" cy="372.77" r="4.6" fill="#bd4904" opacity="1"><title>GET · 4 · 114.2</title></circle>
+<path d="M405.57 369.01 L405.57 323.92" stroke="#bd4904" stroke-width="2"/>
+<path d="M400.57 369.01 L410.57 369.01" stroke="#bd4904" stroke-width="2"/>
+<path d="M400.57 323.92 L410.57 323.92" stroke="#bd4904" stroke-width="2"/>
+<circle cx="405.57" cy="367.82" r="4.6" fill="#bd4904" opacity="1"><title>GET · 8 · 140</title></circle>
+<path d="M525.00 321.62 L525.00 314.08" stroke="#bd4904" stroke-width="2"/>
+<path d="M520.00 321.62 L530.00 321.62" stroke="#bd4904" stroke-width="2"/>
+<path d="M520.00 314.08 L530.00 314.08" stroke="#bd4904" stroke-width="2"/>
+<circle cx="525.00" cy="320.34" r="4.6" fill="#bd4904" opacity="1"><title>GET · 12 · 986</title></circle>
+<path d="M644.43 279.47 L644.43 263.80" stroke="#bd4904" stroke-width="2"/>
+<path d="M639.43 279.47 L649.43 279.47" stroke="#bd4904" stroke-width="2"/>
+<path d="M639.43 263.80 L649.43 263.80" stroke="#bd4904" stroke-width="2"/>
+<circle cx="644.43" cy="278.48" r="4.6" fill="#bd4904" opacity="1"><title>GET · 16 · 5,514.1</title></circle>
+<path d="M763.86 235.12 L763.86 230.51" stroke="#bd4904" stroke-width="2"/>
+<path d="M758.86 235.12 L768.86 235.12" stroke="#bd4904" stroke-width="2"/>
+<path d="M758.86 230.51 L768.86 230.51" stroke="#bd4904" stroke-width="2"/>
+<circle cx="763.86" cy="234.89" r="4.6" fill="#bd4904" opacity="1"><title>GET · 32 · 33,099</title></circle>
+<path d="M883.29 209.35 L883.29 202.69" stroke="#bd4904" stroke-width="2"/>
+<path d="M878.29 209.35 L888.29 209.35" stroke="#bd4904" stroke-width="2"/>
+<path d="M878.29 202.69 L888.29 202.69" stroke="#bd4904" stroke-width="2"/>
+<circle cx="883.29" cy="206.19" r="4.6" fill="#bd4904" opacity="1"><title>GET · 64 · 1.0774e+05</title></circle>
+<path d="M537.00 96.00 L555.00 96.00" stroke="#00795c" stroke-width="5"/>
+<text x="563" y="101" font-size="14" text-anchor="start">Shared INCR</text>
+<path d="M184.71 365.83 L184.71 363.25" stroke="#00795c" stroke-width="2"/>
+<path d="M179.71 365.83 L189.71 365.83" stroke="#00795c" stroke-width="2"/>
+<path d="M179.71 363.25 L189.71 363.25" stroke="#00795c" stroke-width="2"/>
+<circle cx="184.71" cy="363.75" r="4.6" fill="#00795c" opacity="1"><title>shared · 1 · 165.5</title></circle>
+<path d="M304.14 373.64 L304.14 365.09" stroke="#00795c" stroke-width="2"/>
+<path d="M299.14 373.64 L309.14 373.64" stroke="#00795c" stroke-width="2"/>
+<path d="M299.14 365.09 L309.14 365.09" stroke="#00795c" stroke-width="2"/>
+<circle cx="304.14" cy="370.89" r="4.6" fill="#00795c" opacity="1"><title>shared · 4 · 123.4</title></circle>
+<path d="M423.57 362.29 L423.57 338.78" stroke="#00795c" stroke-width="2"/>
+<path d="M418.57 362.29 L428.57 362.29" stroke="#00795c" stroke-width="2"/>
+<path d="M418.57 338.78 L428.57 338.78" stroke="#00795c" stroke-width="2"/>
+<circle cx="423.57" cy="361.80" r="4.6" fill="#00795c" opacity="1"><title>shared · 8 · 179.3</title></circle>
+<path d="M543.00 323.63 L543.00 295.83" stroke="#00795c" stroke-width="2"/>
+<path d="M538.00 323.63 L548.00 323.63" stroke="#00795c" stroke-width="2"/>
+<path d="M538.00 295.83 L548.00 295.83" stroke="#00795c" stroke-width="2"/>
+<circle cx="543.00" cy="318.86" r="4.6" fill="#00795c" opacity="1"><title>shared · 12 · 1,048.2</title></circle>
+<path d="M662.43 279.88 L662.43 268.26" stroke="#00795c" stroke-width="2"/>
+<path d="M657.43 279.88 L667.43 279.88" stroke="#00795c" stroke-width="2"/>
+<path d="M657.43 268.26 L667.43 268.26" stroke="#00795c" stroke-width="2"/>
+<circle cx="662.43" cy="274.47" r="4.6" fill="#00795c" opacity="1"><title>shared · 16 · 6,503.1</title></circle>
+<path d="M781.86 238.54 L781.86 231.02" stroke="#00795c" stroke-width="2"/>
+<path d="M776.86 238.54 L786.86 238.54" stroke="#00795c" stroke-width="2"/>
+<path d="M776.86 231.02 L786.86 231.02" stroke="#00795c" stroke-width="2"/>
+<circle cx="781.86" cy="238.08" r="4.6" fill="#00795c" opacity="1"><title>shared · 32 · 29,032</title></circle>
+<path d="M901.29 212.01 L901.29 203.87" stroke="#00795c" stroke-width="2"/>
+<path d="M896.29 212.01 L906.29 212.01" stroke="#00795c" stroke-width="2"/>
+<path d="M896.29 203.87 L906.29 203.87" stroke="#00795c" stroke-width="2"/>
+<circle cx="901.29" cy="209.41" r="4.6" fill="#00795c" opacity="1"><title>shared · 64 · 94,374</title></circle>
+<path d="M748.00 96.00 L766.00 96.00" stroke="#823c99" stroke-width="5"/>
+<text x="774" y="101" font-size="14" text-anchor="start">Independent INCR</text>
+<path d="M202.71 368.27 L202.71 365.48" stroke="#823c99" stroke-width="2"/>
+<path d="M197.71 368.27 L207.71 368.27" stroke="#823c99" stroke-width="2"/>
+<path d="M197.71 365.48 L207.71 365.48" stroke="#823c99" stroke-width="2"/>
+<circle cx="202.71" cy="367.63" r="4.6" fill="#823c99" opacity="1"><title>independent · 1 · 141.1</title></circle>
+<path d="M322.14 377.02 L322.14 366.19" stroke="#823c99" stroke-width="2"/>
+<path d="M317.14 377.02 L327.14 377.02" stroke="#823c99" stroke-width="2"/>
+<path d="M317.14 366.19 L327.14 366.19" stroke="#823c99" stroke-width="2"/>
+<circle cx="322.14" cy="369.98" r="4.6" fill="#823c99" opacity="1"><title>independent · 4 · 128.1</title></circle>
+<path d="M441.57 367.70 L441.57 361.54" stroke="#823c99" stroke-width="2"/>
+<path d="M436.57 367.70 L446.57 367.70" stroke="#823c99" stroke-width="2"/>
+<path d="M436.57 361.54 L446.57 361.54" stroke="#823c99" stroke-width="2"/>
+<circle cx="441.57" cy="367.13" r="4.6" fill="#823c99" opacity="1"><title>independent · 8 · 144</title></circle>
+<path d="M561.00 319.29 L561.00 310.89" stroke="#823c99" stroke-width="2"/>
+<path d="M556.00 319.29 L566.00 319.29" stroke="#823c99" stroke-width="2"/>
+<path d="M556.00 310.89 L566.00 310.89" stroke="#823c99" stroke-width="2"/>
+<circle cx="561.00" cy="318.23" r="4.6" fill="#823c99" opacity="1"><title>independent · 12 · 1,075.7</title></circle>
+<path d="M680.43 279.15 L680.43 273.89" stroke="#823c99" stroke-width="2"/>
+<path d="M675.43 279.15 L685.43 279.15" stroke="#823c99" stroke-width="2"/>
+<path d="M675.43 273.89 L685.43 273.89" stroke="#823c99" stroke-width="2"/>
+<circle cx="680.43" cy="276.52" r="4.6" fill="#823c99" opacity="1"><title>independent · 16 · 5,975.1</title></circle>
+<path d="M799.86 238.40 L799.86 229.95" stroke="#823c99" stroke-width="2"/>
+<path d="M794.86 238.40 L804.86 238.40" stroke="#823c99" stroke-width="2"/>
+<path d="M794.86 229.95 L804.86 229.95" stroke="#823c99" stroke-width="2"/>
+<circle cx="799.86" cy="237.06" r="4.6" fill="#823c99" opacity="1"><title>independent · 32 · 30,269</title></circle>
+<path d="M919.29 210.67 L919.29 204.64" stroke="#823c99" stroke-width="2"/>
+<path d="M914.29 210.67 L924.29 210.67" stroke="#823c99" stroke-width="2"/>
+<path d="M914.29 204.64 L924.29 204.64" stroke="#823c99" stroke-width="2"/>
+<circle cx="919.29" cy="210.34" r="4.6" fill="#823c99" opacity="1"><title>independent · 64 · 90,830</title></circle>
+</g></svg>

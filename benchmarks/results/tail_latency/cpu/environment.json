@@ -1,0 +1,29 @@
+{
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+  "logical_processors": 12,
+  "available_mib": 4713,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "python": "3.14.3",
+  "git": "b005f0d6f7813f4e022bfd506846e6b9abce2e73",
+  "dirty": true,
+  "profile": "release",
+  "server": "127.0.0.1:0, thread per connection, one mutex, default TCP_NODELAY off",
+  "client": "same host, persistent TCP_NODELAY on, 10 second socket timeouts",
+  "started_utc": "2026-12-21T18:22:46+00:00",
+  "mode": "cpu",
+  "repetitions": 1,
+  "target_seconds": null,
+  "seed": 314159,
+  "feature": "trace = lock-metrics, nodelay = bench-nodelay",
+  "threshold_us": 100,
+  "warmup_per_worker": 200,
+  "depth": 1,
+  "keys": 10000,
+  "value_bytes": 64,
+  "windows_ms": [
+    3000,
+    6000
+  ]
+}
