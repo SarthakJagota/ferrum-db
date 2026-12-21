@@ -117,6 +117,12 @@ This local educational server binds to loopback. There is no authentication, con
 
 One mutex also serializes unrelated keys, reads and counter updates. Long commands can delay other workers and the listener's connection accounting. Scanning worker handles on each accept costs time proportional to the retained handles. Future work can bound connections, define idle timeouts and shutdown, and measure contention before considering other execution models. Any later design must preserve multi-key atomicity and coherent statistics.
 
+## Measuring contention
+
+The [network benchmark](network-benchmarks.md) compares the ordinary release build with an optional `--features lock-metrics` build. Only complete commands are timed. Each worker timestamps the lock request, successful acquisition and point just before releasing the guard. It updates two local histograms after unlocking. It emits one summary on exit. There is no global metrics lock or INFO extension.
+
+Wait includes acquisition and any scheduling delay. Hold includes command validation, response construction and counter updates. Socket I/O, RESP2 encoding, connection bookkeeping and terminal protocol errors are outside these samples. A sum of waits from several blocked threads can exceed the wall-clock interval. Compare per-acquisition figures and the paired throughput runs before drawing conclusions.
+
 ## Reproduce the checks
 
 ```sh

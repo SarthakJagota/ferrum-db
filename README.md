@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 6A** supports simultaneous clients using Rust standard-library threads. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 6B** adds a reproducible TCP benchmark and optional command lock timings. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## How concurrent clients share data
 
@@ -172,6 +172,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [x] Per-store memory and mutation statistics with constant-time snapshots
 - [x] Reproducible in-process storage benchmarks and a measured baseline
+- [x] Loopback RESP2 workload, latency, pipeline and mutex measurements
 - [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
 - [x] Network MSET, bounded MGET and SET with NX or XX
 - [x] Network INCR, DECR, INCRBY and DECRBY with checked signed arithmetic
@@ -283,6 +284,10 @@ fn main() {
 Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. Reads leave counters untouched. The four lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
 
 Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. Use `INFO MEMORY` for the available measurements. The separate `MEMORY` command is unsupported. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
+
+## Network performance
+
+On one Windows 11 host with a Core i5-12450H, the default release server handled a median **37,262 GET/s with one client** and **157,979 GET/s with 16 clients** over loopback. GET p99 rose from 54.6 to 204.9 µs. These are three-run medians at depth one, with 10,000 keys and 64-byte values. See the [network measurements and limits](docs/network-benchmarks.md) and [charts](benchmarks/results/network/report.md).
 
 ## Storage performance
 

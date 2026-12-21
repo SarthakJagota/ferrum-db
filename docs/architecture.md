@@ -1,5 +1,11 @@
 # FerrumDB architecture
 
+## Phase 6B measurement boundary
+
+The [network benchmark](network-benchmarks.md) is a separate release executable. A coordinator prepares RESP2 requests and populates a private server. Each load thread owns a persistent connection, a decoder, a batch buffer and a latency vector. Shared request templates are immutable. Scoped threads can borrow those templates until every worker joins. The coordinator releases the workers after warmup, then combines their durations and validates the final counters.
+
+Only the optional `lock-metrics` build adds timestamps around command locking in [the server](../src/server.rs). [Per-worker summaries](../src/server/metrics.rs) are updated after unlock. The benchmark runner joins them by connection and omits setup traffic. The default release path retains the Phase 6A lock, poisoning policy, ownership model and INFO semantics.
+
 ## Phase 6A concurrent TCP server
 
 [The server](../src/server.rs) accepts loopback streams and moves each into its own operating-system thread. Each worker owns the socket, a 4 KiB read buffer, an incremental decoder and a reusable output vector. The listener and workers share one `Arc<Mutex<ServerState>>` per call to `serve`. A worker acquires the mutex for a complete command and its accounting. Only one command can execute at a time, while other workers can make progress on network I/O.
@@ -638,11 +644,16 @@ ferrumdb/
 │   ├── storage_properties.rs
 │   ├── storage_stats.rs
 │   ├── tcp_server.rs
-│   └── test_database_client.py
+│   ├── test_database_client.py
+│   └── test_network_benchmark.py
 ├── examples/
 │   ├── concurrent_clients.py
 │   ├── database_client.py
 │   ├── fragmented_array.rs
+│   ├── network_benchmark.rs
+│   ├── network_benchmark/
+│   │   ├── tests.rs
+│   │   └── workload.rs
 │   ├── resp2_client.py
 │   └── storage_stats.rs
 ├── benches/
@@ -650,12 +661,16 @@ ferrumdb/
 │   └── storage.rs
 ├── benchmarks/
 │   ├── export.py
+│   ├── network_report.py
+│   ├── network_runner.py
 │   ├── report.py
+│   ├── results/network/
 │   └── results/storage_baseline.csv
 ├── docs/
 │   ├── benchmarks.md
 │   ├── compatibility.md
 │   ├── concurrency.md
+│   ├── network-benchmarks.md
 │   └── architecture.md
 ├── .gitignore
 ├── Cargo.lock
@@ -663,4 +678,4 @@ ferrumdb/
 └── README.md
 ```
 
-Keep `server.rs` as a single file until it needs submodules. Add other modules as their features arrive. Keep focused unit tests near their implementations and use `tests/` for checks that exercise the executable or multiple components.
+The current `server.rs` has one optional submodule, `server/metrics.rs`. Add other modules as their features arrive. Keep focused unit tests near their implementations and use `tests/` for checks that exercise the executable or multiple components.

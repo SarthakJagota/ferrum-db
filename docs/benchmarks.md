@@ -1,5 +1,7 @@
 # FerrumDB storage benchmarks
 
+For TCP throughput, batch latency and optional command lock measurements, see the [Phase 6B network benchmarks](network-benchmarks.md). Those results have their own runner and dataset. The storage baseline below remains independent.
+
 Phase 4D measures the public storage API on one thread in one process. The harness does no TCP, RESP, command dispatch, persistence or concurrent work. These measurements apply to this build and these fixtures.
 
 [All measurements and confidence intervals](../benchmarks/results/storage_baseline.csv) · [Workloads](../benches/storage.rs) · [Shared fixtures](../benches/common/mod.rs) · [CSV exporter](../benchmarks/export.py)
