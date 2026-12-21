@@ -1,5 +1,25 @@
 # FerrumDB architecture
 
+## Phase 6D execution engines
+
+[The CLI](../src/main.rs) selects a public `server::Engine`. Existing `serve` callers get the mutex. `serve_with_engine` starts one database per invocation and supplies a private `Worker` enum to the common TCP handler. A worker either borrows mutable state under the existing guard or transfers a complete frame to [one database owner](../src/server/dedicated.rs). Only the owner can reach its store and runtime. The same `ServerState::execute` implements the command boundary for both engines.
+
+```mermaid
+flowchart LR
+    TCP[Socket worker] --> D[Incremental decoder]
+    D --> W{Worker}
+    W -->|Default| M[Lock shared state]
+    W -->|Experimental| Q[Bounded channel]
+    Q --> O[Database owner]
+    M --> X[ServerState.execute]
+    O --> X
+    X --> S[Store and Runtime]
+    X --> R[Owned response]
+    R -->|Direct or one-slot reply| E[Worker encodes and writes]
+```
+
+The two branches are alternatives for the lifetime of a server. See [execution engines](execution-engines.md) for event ordering, failure behavior, queue sizing and the matched experiment. Earlier sections below describe the design at each phase.
+
 ## Phase 6B measurement boundary
 
 The [network benchmark](network-benchmarks.md) is a separate release executable. A coordinator prepares RESP2 requests and populates a private server. Each load thread owns a persistent connection, a decoder, a batch buffer and a latency vector. Shared request templates are immutable. Scoped threads can borrow those templates until every worker joins. The coordinator releases the workers after warmup, then combines their durations and validates the final counters.

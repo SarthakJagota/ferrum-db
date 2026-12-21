@@ -1,5 +1,13 @@
 # How FerrumDB serves concurrent clients
 
+## Phase 6D engine selection
+
+Both engines use the same TCP workers. The default mutex design is detailed below. With `--engine dedicated`, the listener posts an acceptance event before spawning the worker. Each worker submits a decoded frame, waits for its private reply and finishes writing before it submits another frame. The database thread alone updates storage and runtime counters. Its nonblocking reply send leaves it free to handle another client even when a TCP reader stalls.
+
+Queue capacity limits pending messages. A full queue parks producers, including the listener when it records an acceptance. Commands serialize in dequeue order and other clients may run between pipeline entries. [Execution engines](execution-engines.md) covers bounded submission, owner exit and the [matched results](../benchmarks/results/engine_comparison/report.md).
+
+## Default mutex design
+
 Phase 6A lets multiple TCP connections make progress independently. The database still executes **one command at a time**. This separates a network question, “Which sockets have bytes ready?”, from a consistency question, “Which command can observe or change the database now?”
 
 ## Why an idle client used to block everyone
@@ -131,8 +139,10 @@ Wait includes acquisition and any scheduling delay. Hold includes command valida
 cargo test --test concurrency -- --nocapture
 cargo test --test concurrency -- --test-threads=1 --nocapture
 cargo test --lib server::tests::poisoned_state_refuses_further_access
+cargo test --lib server::dedicated
+cargo test --test tcp_server
 ```
 
-The test harness binds ephemeral loopback ports, uses bounded channels and socket deadlines, and waits for explicit replies. Serialized test execution runs one test at a time. Workers inside that test still run concurrently. The slow-reader test pauses after the header of a 16 MiB payload, lets a second connection change the key and verifies the original payload. The test makes no assumption about the kernel's send buffer capacity.
+The TCP and concurrency helpers run each scenario on both engines, using a one-message inbox for the dedicated tests. The test harness binds ephemeral loopback ports, uses bounded channels and socket deadlines, and waits for explicit replies. Serialized test execution runs one test at a time. Workers inside that test still run concurrently. The slow-reader test pauses after the header of a 16 MiB payload, lets a second connection change the key and verifies the original payload. The test makes no assumption about the kernel's send buffer capacity.
 
 For an interactive run, see the [standard-library demonstration](../README.md#try-the-server) and [optional redis-py checks](../README.md#independent-client-verification). These workloads test correctness. The [storage benchmark](benchmarks.md) measures a different path.

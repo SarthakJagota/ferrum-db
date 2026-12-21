@@ -2,11 +2,11 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 6C** investigates [tail latency and worker fairness](docs/tail-latency.md). The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 6D** compares [two execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## How concurrent clients share data
 
-The listener gives each socket to one worker thread. Each worker reads, decodes, encodes and writes independently. One mutex protects the database and server statistics. Workers take turns executing **one complete command** under that lock and release it before sending a reply. An idle connection leaves the database available to other workers.
+The listener gives each socket to one worker thread. Each worker reads, decodes, encodes and writes independently. By default workers take turns executing **one complete command** under a mutex. The experimental engine sends each command to one database thread through a bounded queue. Both paths finish execution before writing to the socket. An idle connection leaves the database available to other workers.
 
 A client that receives `+OK` from SET can tell another client to GET that key. The reader sees that write unless another command changes the key first. Replies stay in request order on each connection. Other clients can run between commands in a pipeline. See the [concurrency guide](docs/concurrency.md) for the lock scope, worker lifetime, failure handling and a lost-update example.
 
@@ -128,7 +128,7 @@ Send each operand as a bulk string. Both operands and stored values must match `
 
 [Redis rejects the minimum decrement](https://github.com/redis/redis/blob/unstable/src/t_string.c) before accessing the key because negating it would overflow. FerrumDB applies this rule even to a stored `-1`. `INCRBY` accepts that same minimum operand when the result fits. The direct storage API uses checked subtraction and can subtract the minimum from itself.
 
-The worker holds the server mutex through the entire read, check and write. A successful update counts one write and updates retained bytes, capacities and the logical peak. Errors leave data unchanged and the connection usable. Invalid operands, types and arities leave storage statistics unchanged and count as command errors. An invalid stored integer or an out-of-range result counts one failed mutation. See the [integer command design](docs/architecture.md#phase-5c-integer-commands).
+Both engines keep the entire read, check and write atomic. A successful update counts one write and updates retained bytes, capacities and the logical peak. Errors leave data unchanged and the connection usable. Invalid operands, types and arities leave storage statistics unchanged and count as command errors. An invalid stored integer or an out-of-range result counts one failed mutation. See the [integer command design](docs/architecture.md#phase-5c-integer-commands).
 
 ### Pipeline example
 
@@ -173,6 +173,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Per-store memory and mutation statistics with constant-time snapshots
 - [x] Reproducible in-process storage benchmarks and a measured baseline
 - [x] Loopback RESP2 workload, latency, pipeline and mutex measurements
+- [x] Experimental single-owner execution and [matched engine comparison](benchmarks/results/engine_comparison/report.md)
 - [x] Network SET, GET, DEL and EXISTS with one in-memory database per server
 - [x] Network MSET, bounded MGET and SET with NX or XX
 - [x] Network INCR, DECR, INCRBY and DECRBY with checked signed arithmetic
@@ -416,6 +417,13 @@ FerrumDB v0.1.0
 Listening on 127.0.0.1:6380
 ```
 
+Select an engine on startup. The dedicated queue accepts 1–65,536 messages and defaults to 1,024. Run one server at a time on a given port.
+
+```sh
+cargo run --release -- --engine mutex
+cargo run --release -- --engine dedicated --queue-capacity 1024
+```
+
 Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
 
 ## Try the server
@@ -456,7 +464,7 @@ Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply f
 
 ### Independent client verification
 
-The optional [redis-py check](tests/redis_interop.py) launches its own release executable on a system-assigned loopback port, exercises all 16 commands and stops the process. It requires no separately running Redis instance. Run from the repository root in PowerShell.
+The optional [redis-py check](tests/redis_interop.py) runs both engines in turn on private loopback ports, exercises all 16 commands and stops each process. It requires no separately running Redis instance. Run from the repository root in PowerShell.
 
 ~~~powershell
 cargo build --release
@@ -552,6 +560,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The executable has no admission limit or socket deadlines. Idle clients and slow readers can exhaust resources, and large commands delay other commands under the single mutex. A panic that poisons the shared state requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The executable has no admission limit or socket deadlines. Idle clients and slow readers can exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

@@ -1,5 +1,20 @@
 # FerrumDB network benchmarks
 
+## Phase 6D matched comparison
+
+The [engine comparison](execution-engines.md) uses fresh release binaries on private loopback ports. [Results, CSVs and charts](../benchmarks/results/engine_comparison/report.md) are independent of the earlier datasets. The duration client now supports SET and the 90/10 mix at depth one and whole-batch GET and shared INCR at greater depths. Fixed arrivals remain depth-one GET. Every full run uses the same seed-derived key prefix because the comparison runner starts a new server for every case.
+
+```sh
+python -B benchmarks/engine_runner.py --output target/engine-smoke
+python -B benchmarks/engine_report.py target/engine-smoke
+python -B benchmarks/engine_runner.py --mode full --output target/engine-full
+python -B benchmarks/engine_report.py target/engine-full
+```
+
+Choose unused output paths. The runner alternates which engine goes first and reserves `lock-metrics` for a separate dedicated queue sweep. The report validates the matrix, per-worker counts, percentile ordering, observed timing bounds and arrival totals before writing derived files. In the raw runs CSV, `completed` counts commands and `batches` counts latency samples. Nanosecond columns in the summary hold medians, with `_low` and `_high` for the observed range. Relative changes in `comparisons.csv` use the matched mutex medians as denominators.
+
+## Earlier measurements
+
 The [Phase 6C investigation](tail-latency.md) adds fixed-duration and bounded fixed-arrival modes. Its raw data and charts live in a separate directory. The fixed-operation measurements below are the original Phase 6B baseline.
 
 Phase 6B measures the existing thread-per-connection server over real TCP. No synchronization strategy changed. The [measurement tables and nine charts](../benchmarks/results/network/report.md) link to individual configurations. The [raw rows](../benchmarks/results/network/raw.csv), [pilot runs](../benchmarks/results/network/calibration.csv), [summaries](../benchmarks/results/network/summary.csv) and [environment](../benchmarks/results/network/environment.json) are separate. The earlier [storage measurements](benchmarks.md) remain a different experiment.
