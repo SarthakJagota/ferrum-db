@@ -1,10 +1,43 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 
 use crate::command;
 use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
+
+struct ServerState {
+    store: Store,
+    runtime: Runtime,
+}
+
+impl ServerState {
+    fn new() -> Self {
+        Self {
+            store: Store::new(),
+            runtime: Runtime::new(),
+        }
+    }
+
+    fn execute(&mut self, request: Frame) -> Frame {
+        // INFO sees all previous completions. A subsequent socket error cannot
+        // roll back this command or change how it was counted.
+        let response = command::execute_with_runtime(request, &mut self.store, Some(&self.runtime));
+        self.runtime.completed(matches!(response, Frame::Error(_)));
+        response
+    }
+}
+
+type SharedState = Arc<Mutex<ServerState>>;
+
+fn lock_state(shared: &Mutex<ServerState>) -> io::Result<MutexGuard<'_, ServerState>> {
+    // A panic may have interrupted a mutation. Never recover the inner state.
+    shared
+        .lock()
+        .map_err(|_| io::Error::other("shared server state poisoned; restart required"))
+}
 
 /// Bind the listener and preserve the OS error kind for callers.
 pub fn bind(address: &str) -> io::Result<TcpListener> {
@@ -12,13 +45,13 @@ pub fn bind(address: &str) -> io::Result<TcpListener> {
         .map_err(|error| io::Error::new(error.kind(), format!("failed to bind {address}: {error}")))
 }
 
-/// Serve one connection at a time until the listener fails or the input ends.
+/// Give each accepted stream a worker. Finite inputs wait for live workers
+/// after the last accept, so callers can observe a fully drained server.
 pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Result<()> {
-    // One database per server invocation, shared by successive connections.
-    let mut store = Store::new();
-    let mut runtime = Runtime::new();
+    let shared = Arc::new(Mutex::new(ServerState::new()));
+    let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     for connection in incoming {
-        let mut stream = match connection {
+        let stream = match connection {
             Ok(stream) => stream,
             Err(error) => match error.kind() {
                 // A peer can disappear while its connection is still queued.
@@ -29,19 +62,38 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
             },
         };
 
-        runtime.accepted(stream.local_addr().ok().map(|address| address.port()));
-        if let Err(error) = handle_connection(&mut stream, &mut store, &mut runtime) {
-            eprintln!("Client error: {error}");
+        let port = stream.local_addr().ok().map(|address| address.port());
+        {
+            let mut state = lock_state(&shared)?;
+            state.runtime.accepted(port);
+        }
+
+        // Drop completed handles as new clients arrive. Never wait for a
+        // live worker in the accept loop.
+        workers.retain(|worker| !worker.is_finished());
+        let state = Arc::clone(&shared);
+        match thread::Builder::new().spawn(move || {
+            if let Err(error) = handle_connection(stream, &state) {
+                eprintln!("Client error: {error}");
+            }
+        }) {
+            Ok(worker) => workers.push(worker),
+            // Dropping the unstarted closure closes only this client's socket.
+            Err(error) => eprintln!("Cannot start client worker: {error}"),
         }
     }
+
+    for worker in workers {
+        if worker.join().is_err() {
+            eprintln!("Client worker panicked");
+        }
+    }
+    // A panic on the final connection can poison state after the last accept.
+    drop(lock_state(&shared)?);
     Ok(())
 }
 
-fn handle_connection(
-    stream: &mut TcpStream,
-    store: &mut Store,
-    runtime: &mut Runtime,
-) -> io::Result<()> {
+fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<()> {
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut output = Vec::new();
@@ -50,10 +102,10 @@ fn handle_connection(
         let count = match stream.read(&mut input) {
             Ok(0) => {
                 if decoder.finish().is_err() {
-                    runtime.protocol_error();
+                    lock_state(shared)?.runtime.protocol_error();
                     // A peer that half-closed its write side can still read errors.
                     reply(
-                        stream,
+                        &mut stream,
                         &mut output,
                         Frame::Error("ERR truncated request".into()),
                     )?;
@@ -72,9 +124,9 @@ fn handle_connection(
                 Ok(result) => result,
                 // There is no reliable next frame boundary after a framing error.
                 Err(_) => {
-                    runtime.protocol_error();
+                    lock_state(shared)?.runtime.protocol_error();
                     return reply(
-                        stream,
+                        &mut stream,
                         &mut output,
                         Frame::Error("ERR protocol error".into()),
                     );
@@ -85,12 +137,13 @@ fn handle_connection(
             }
             remaining = &remaining[used..];
             if let Some(request) = request {
-                // A write failure ends this connection but cannot undo a completed command.
-                // INFO sees previously completed requests. Count this one
-                // exactly once, even if its reply never reaches the peer.
-                let response = command::execute_with_runtime(request, store, Some(runtime));
-                runtime.completed(matches!(response, Frame::Error(_)));
-                reply(stream, &mut output, response)?;
+                // Lock only for one complete command. The returned frame owns
+                // its payload, so encoding and backpressure never hold the lock.
+                let response = {
+                    let mut state = lock_state(shared)?;
+                    state.execute(request)
+                };
+                reply(&mut stream, &mut output, response)?;
             }
         }
     }
@@ -101,4 +154,28 @@ fn reply(stream: &mut TcpStream, output: &mut Vec<u8>, response: Frame) -> io::R
     encode(&response, output)?;
     drop(response);
     stream.write_all(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_state_refuses_further_access() {
+        let shared = Arc::new(Mutex::new(ServerState::new()));
+        let worker = Arc::clone(&shared);
+        let result = thread::spawn(move || {
+            let _guard = lock_state(&worker).unwrap();
+            panic!("simulated panic during command execution");
+        })
+        .join();
+        assert!(result.is_err());
+        assert!(shared.is_poisoned());
+        let Err(error) = lock_state(&shared) else {
+            panic!("poisoned state was reused")
+        };
+        assert_eq!(error.kind(), ErrorKind::Other);
+        assert!(error.to_string().contains("restart required"));
+        assert!(shared.is_poisoned());
+    }
 }

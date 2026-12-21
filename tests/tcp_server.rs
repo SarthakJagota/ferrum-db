@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrumdb::protocol::{Frame, encode};
 use ferrumdb::server;
@@ -220,14 +220,37 @@ fn protocol_errors_close_only_the_bad_connection_without_resynchronizing() {
 
 #[test]
 fn continues_after_a_client_write_failure() {
-    after_failed_response(PING, |second| exchange(second, PING, PONG));
+    after_failed_response(PING, |second| {
+        first_completion(second);
+        exchange(second, PING, PONG);
+    });
 }
 
 #[test]
 fn completed_set_survives_a_failed_response_write() {
     after_failed_response(&request(&[b"SET", b"k", b"v"]), |second| {
+        first_completion(second);
         exchange(second, &request(&[b"GET", b"k"]), b"$1\r\nv\r\n");
     });
+}
+
+// The disabled write half prevents an acknowledgement. Accept order no
+// longer orders commands, so wait for the first client's completed request.
+// Each INFO excludes itself but includes every earlier probe.
+fn first_completion(second: &mut TcpStream) -> (String, u64) {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut probes = 0;
+    loop {
+        assert!(Instant::now() < deadline, "first worker did not execute");
+        second.write_all(&request(&[b"INFO", b"STATS"])).unwrap();
+        let stats = read_info(second);
+        let processed = metric(&stats, "total_commands_processed");
+        if processed != probes {
+            assert_eq!(processed, probes + 1);
+            return (stats, probes);
+        }
+        probes += 1;
+    }
 }
 
 fn after_failed_response(first_request: &[u8], verify: impl FnOnce(&mut TcpStream)) {
@@ -1067,11 +1090,10 @@ fn info_bulk_boundaries_and_memory_follow_binary_mutations() {
 #[test]
 fn info_keeps_a_completed_command_even_after_a_failed_reply_write() {
     after_failed_response(&request(&[b"SET", b"k", b"v"]), |client| {
-        client.write_all(&request(&[b"INFO", b"STATS"])).unwrap();
-        let stats = read_info(client);
+        let (stats, probes) = first_completion(client);
         assert_eq!(metric(&stats, "total_connections_received"), 2);
-        assert_eq!(metric(&stats, "total_commands_processed"), 1);
-        assert_eq!(metric(&stats, "ferrumdb_commands_succeeded"), 1);
+        assert_eq!(metric(&stats, "total_commands_processed"), probes + 1);
+        assert_eq!(metric(&stats, "ferrumdb_commands_succeeded"), probes + 1);
         assert_eq!(metric(&stats, "ferrumdb_successful_writes"), 1);
         assert_eq!(metric(&stats, "ferrumdb_protocol_errors"), 0);
         assert_eq!(metric(&stats, "ferrumdb_command_errors"), 0);
