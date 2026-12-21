@@ -1,5 +1,5 @@
 //! One bounded inbox per database, one reusable reply slot per worker.
-use super::{Frame, ServerState};
+use super::{Frame, ServerState, ShutdownHandle};
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
@@ -9,7 +9,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 enum Message {
-    Accepted(Option<u16>),
     ProtocolError,
     Execute(Frame, SyncSender<Response>),
     Shutdown,
@@ -27,11 +26,10 @@ fn stopped() -> io::Error {
     io::Error::other("database owner stopped; restart required")
 }
 
-fn run(inbox: Receiver<Message>) {
-    let mut state = ServerState::new();
+fn run(inbox: Receiver<Message>, lifecycle: ShutdownHandle) {
+    let mut state = ServerState::new(lifecycle);
     for message in inbox {
         match message {
-            Message::Accepted(port) => state.runtime.accepted(port),
             Message::ProtocolError => state.runtime.protocol_error(),
             Message::Shutdown => break,
             Message::Execute(request, reply) => {
@@ -65,7 +63,7 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn start(capacity: usize) -> io::Result<Self> {
+    pub(super) fn start(capacity: usize, lifecycle: ShutdownHandle) -> io::Result<Self> {
         let (sender, inbox) = mpsc::sync_channel(capacity);
         let lifetime = Arc::new(());
         let alive = Arc::downgrade(&lifetime);
@@ -73,7 +71,7 @@ impl Owner {
             .name("ferrumdb-owner".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                run(inbox);
+                run(inbox, lifecycle);
             })
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start database owner: {e}")))?;
         Ok(Self {
@@ -83,10 +81,14 @@ impl Owner {
         })
     }
 
-    pub(super) fn accept(&self, port: Option<u16>) -> io::Result<Session> {
-        self.sender
-            .send(Message::Accepted(port))
-            .map_err(|_| stopped())?;
+    pub(super) fn failed(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    pub(super) fn session(&self) -> io::Result<Session> {
+        if self.failed() {
+            return Err(stopped());
+        }
         let (reply, responses) = mpsc::sync_channel(1);
         Ok(Session {
             sender: self.sender.clone(),
@@ -97,7 +99,7 @@ impl Owner {
     }
 
     pub(super) fn shutdown(self) -> io::Result<()> {
-        // Also works on a fatal listener error with idle workers still holding senders.
+        // All workers have joined. Nothing can submit after this message.
         let sent = self.sender.send(Message::Shutdown);
         self.thread
             .join()

@@ -39,8 +39,8 @@ fn call(session: &mut Session) -> io::Result<Frame> {
 #[test]
 fn abandoned_and_full_reply_slots_do_not_block_or_replay() {
     bounded(|| {
-        let owner = Owner::start(1).unwrap();
-        let mut live = owner.accept(None).unwrap();
+        let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+        let mut live = owner.session().unwrap();
         let (abandoned, gone) = mpsc::sync_channel(1);
         drop(gone);
         submit(&owner.sender, abandoned);
@@ -75,7 +75,7 @@ fn capacity_one_applies_backpressure_then_drains_on_last_sender_drop() {
         };
         let blocked = thread::spawn(move || tx.send(pending).unwrap());
         // Starting the consumer releases the producer without polling.
-        let consumer = thread::spawn(move || run(rx));
+        let consumer = thread::spawn(move || run(rx, ShutdownHandle::new(1)));
         assert_eq!(a.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(1));
         assert_eq!(b.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(2));
         blocked.join().unwrap();
@@ -93,10 +93,6 @@ fn owner_panic_during_a_request_wakes_worker_and_is_reported_on_join() {
             let _lifetime = lifetime;
             assert!(matches!(
                 inbox.recv_timeout(LIMIT),
-                Ok(Message::Accepted(_))
-            ));
-            assert!(matches!(
-                inbox.recv_timeout(LIMIT),
                 Ok(Message::Execute(..))
             ));
             panic!("simulated owner failure after dequeue");
@@ -106,14 +102,14 @@ fn owner_panic_during_a_request_wakes_worker_and_is_reported_on_join() {
             alive,
             thread,
         };
-        let mut session = owner.accept(None).unwrap();
+        let mut session = owner.session().unwrap();
         assert!(
             call(&mut session)
                 .unwrap_err()
                 .to_string()
                 .contains("restart")
         );
-        assert!(owner.accept(None).is_err());
+        assert!(owner.session().is_err());
         assert!(
             owner
                 .shutdown()
@@ -135,13 +131,19 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
 
-        let owner = Owner::start(1).unwrap();
-        let mut session = owner.accept(None).unwrap();
+        let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+        let mut session = owner.session().unwrap();
         // Interpose a gate between submission and execution to avoid a TCP race.
         let (gate, pending) = mpsc::sync_channel(1);
         session.sender = gate;
-        let worker =
-            thread::spawn(move || server::handle_connection(stream, Worker::Dedicated(session)));
+        let worker = thread::spawn(move || {
+            server::handle_connection(
+                &stream,
+                Worker::Dedicated(session),
+                &ShutdownHandle::new(1),
+                &server::ServerConfig::default(),
+            )
+        });
         client
             .write_all(b"*2\r\n$4\r\nINCR\r\n$7\r\ncounter\r\n")
             .unwrap();
@@ -151,7 +153,7 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
         owner.sender.send(request).unwrap();
         // The OS may acknowledge a write before observing the close.
         let _ = worker.join().unwrap();
-        let mut other = owner.accept(None).unwrap();
+        let mut other = owner.session().unwrap();
         assert_eq!(call(&mut other).unwrap(), Frame::Integer(2));
         owner.shutdown().unwrap();
     });
@@ -161,8 +163,8 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
 fn repeated_finite_servers_join_and_start_with_fresh_state() {
     bounded(|| {
         for _ in 0..20 {
-            let owner = Owner::start(1).unwrap();
-            let mut session = owner.accept(None).unwrap();
+            let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+            let mut session = owner.session().unwrap();
             assert_eq!(call(&mut session).unwrap(), Frame::Integer(1));
             owner.shutdown().unwrap();
             assert_eq!(session.alive.strong_count(), 0);
@@ -180,4 +182,48 @@ fn invalid_capacity_is_rejected_before_allocation() {
                 .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
+}
+
+#[test]
+fn shutdown_behind_a_full_inbox_drains_admitted_work_and_ignores_abandoned_reply() {
+    bounded(|| {
+        let handle = ShutdownHandle::new(2);
+        let (sender, inbox) = mpsc::sync_channel(1);
+        let lifetime = Arc::new(());
+        let alive = Arc::downgrade(&lifetime);
+        let (open, gate) = mpsc::channel();
+        let control = handle.clone();
+        let thread = thread::spawn(move || {
+            let _lifetime = lifetime;
+            gate.recv_timeout(LIMIT).unwrap();
+            run(inbox, control);
+        });
+        let owner = Owner {
+            sender,
+            alive,
+            thread,
+        };
+        let (abandoned, gone) = mpsc::sync_channel(1);
+        drop(gone);
+        submit(&owner.sender, abandoned);
+        // The second request has passed the worker gate and cannot yet enqueue.
+        let (reply, response) = mpsc::sync_channel(1);
+        let Err(mpsc::TrySendError::Full(msg)) =
+            owner.sender.try_send(Message::Execute(increment(), reply))
+        else {
+            panic!("expected full capacity-one inbox")
+        };
+        let tx = owner.sender.clone();
+        let worker = thread::spawn(move || {
+            tx.send(msg).unwrap();
+            assert_eq!(
+                response.recv_timeout(LIMIT).unwrap().frame,
+                Frame::Integer(2)
+            );
+        });
+        assert!(handle.shutdown());
+        open.send(()).unwrap();
+        worker.join().unwrap();
+        owner.shutdown().unwrap();
+    });
 }

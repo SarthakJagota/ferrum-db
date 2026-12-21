@@ -1,7 +1,11 @@
+use crate::lifecycle::Close;
+pub use crate::lifecycle::{ClientStats, Phase, ShutdownHandle};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
+use workers::Workers;
 
 use crate::command;
 use crate::protocol::{Frame, IncrementalDecoder, encode};
@@ -11,6 +15,7 @@ use crate::storage::Store;
 mod dedicated;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
+mod workers;
 
 struct ServerState {
     store: Store,
@@ -18,10 +23,10 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn new() -> Self {
+    fn new(handle: ShutdownHandle) -> Self {
         Self {
             store: Store::new(),
-            runtime: Runtime::new(),
+            runtime: Runtime::new(handle),
         }
     }
 
@@ -67,36 +72,159 @@ pub enum Engine {
 pub const DEFAULT_CAPACITY: usize = 1024;
 pub const MAX_CAPACITY: usize = 65536;
 
-pub fn serve_with_engine(
-    incoming: impl Iterator<Item = io::Result<TcpStream>>,
-    engine: Engine,
-) -> io::Result<()> {
-    match engine {
-        Engine::Mutex => {
-            let shared = Arc::new(Mutex::new(ServerState::new()));
-            serve_workers(incoming, |port| {
-                lock_state(&shared)?.runtime.accepted(port);
-                Ok(Worker::Mutex(Arc::clone(&shared)))
-            })?;
-            // A panic on the final connection can poison state after the last accept.
-            drop(lock_state(&shared)?);
-            Ok(())
-        }
-        Engine::Dedicated { queue_capacity } => {
-            if !(1..=MAX_CAPACITY).contains(&queue_capacity) {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "invalid queue capacity",
-                ));
-            }
-            let owner = dedicated::Owner::start(queue_capacity)?;
-            let result = serve_workers(incoming, |port| owner.accept(port).map(Worker::Dedicated));
-            owner.shutdown()?;
-            result
+/// Immutable per-server limits. Durations may be subsecond for embedding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub address: SocketAddr,
+    pub engine: Engine,
+    pub max_clients: usize,
+    pub idle_timeout: Duration,
+    pub write_timeout: Duration,
+    pub shutdown_grace: Duration,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            address: SocketAddr::from(([127, 0, 0, 1], 6380)),
+            engine: Engine::Mutex,
+            max_clients: 128,
+            idle_timeout: Duration::ZERO,
+            write_timeout: Duration::from_secs(30),
+            shutdown_grace: Duration::from_secs(5),
         }
     }
 }
 
+impl ServerConfig {
+    pub fn validate(&self) -> io::Result<()> {
+        let invalid = |message| io::Error::new(ErrorKind::InvalidInput, message);
+        if self.max_clients == 0 {
+            return Err(invalid("max clients must be positive"));
+        }
+        if self.write_timeout.is_zero() || self.shutdown_grace.is_zero() {
+            return Err(invalid("write timeout and shutdown grace must be positive"));
+        }
+        if [self.idle_timeout, self.write_timeout, self.shutdown_grace]
+            .into_iter()
+            .any(|d| Instant::now().checked_add(d).is_none())
+        {
+            return Err(invalid("timeout or grace period too large"));
+        }
+        if let Engine::Dedicated { queue_capacity } = self.engine
+            && !(1..=MAX_CAPACITY).contains(&queue_capacity)
+        {
+            return Err(invalid("invalid queue capacity"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct ShutdownOutcome {
+    pub clients: ClientStats,
+    pub forced_sockets: usize,
+    pub grace_expired: bool,
+    pub workers_joined: u64,
+    pub worker_panics: u64,
+}
+
+pub struct Server {
+    listener: TcpListener,
+    config: ServerConfig,
+    handle: ShutdownHandle,
+}
+
+impl Server {
+    pub fn bind(config: ServerConfig) -> io::Result<Self> {
+        config.validate()?;
+        let listener = bind(&config.address.to_string())?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener,
+            config,
+            handle: ShutdownHandle::new(config.max_clients),
+        })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    pub fn shutdown_handle(&self) -> ShutdownHandle {
+        self.handle.clone()
+    }
+
+    pub fn run(self) -> io::Result<ShutdownOutcome> {
+        let listener = self.listener;
+        serve_source(
+            self.config,
+            self.handle,
+            move || Some(listener.accept().map(|(socket, _)| socket)),
+            true,
+        )
+    }
+}
+
+/// Compatibility entry point for callers supplying their own finite streams.
+/// End of input waits for clients to finish naturally.
+pub fn serve_with_engine(
+    mut incoming: impl Iterator<Item = io::Result<TcpStream>>,
+    engine: Engine,
+) -> io::Result<()> {
+    let config = ServerConfig {
+        engine,
+        ..Default::default()
+    };
+    config.validate()?;
+    serve_source(
+        config,
+        ShutdownHandle::new(config.max_clients),
+        move || incoming.next(),
+        false,
+    )?;
+    Ok(())
+}
+
+enum Database {
+    Mutex(SharedState),
+    Dedicated(dedicated::Owner),
+}
+
+impl Database {
+    fn start(engine: Engine, handle: ShutdownHandle) -> io::Result<Self> {
+        Ok(match engine {
+            Engine::Mutex => Self::Mutex(Arc::new(Mutex::new(ServerState::new(handle)))),
+            Engine::Dedicated { queue_capacity } => {
+                Self::Dedicated(dedicated::Owner::start(queue_capacity, handle)?)
+            }
+        })
+    }
+
+    fn worker(&self) -> io::Result<Worker> {
+        match self {
+            Self::Mutex(state) => Ok(Worker::Mutex(state.clone())),
+            Self::Dedicated(owner) => owner.session().map(Worker::Dedicated),
+        }
+    }
+
+    fn failed(&self) -> bool {
+        match self {
+            Self::Mutex(state) => state.is_poisoned(),
+            Self::Dedicated(owner) => owner.failed(),
+        }
+    }
+
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Self::Mutex(state) => {
+                drop(lock_state(&state)?);
+                Ok(())
+            }
+            Self::Dedicated(owner) => owner.shutdown(),
+        }
+    }
+}
 enum Worker {
     Mutex(SharedState),
     Dedicated(dedicated::Session),
@@ -157,51 +285,78 @@ impl Worker {
     }
 }
 
-fn serve_workers(
-    incoming: impl Iterator<Item = io::Result<TcpStream>>,
-    accept: impl Fn(Option<u16>) -> io::Result<Worker>,
-) -> io::Result<()> {
-    let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
-    for connection in incoming {
-        let stream = match connection {
-            Ok(stream) => stream,
-            Err(error) => match error.kind() {
-                // A peer can disappear while its connection is still queued.
-                ErrorKind::Interrupted
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::ConnectionReset => continue,
-                _ => return Err(error),
-            },
+fn serve_source(
+    config: ServerConfig,
+    handle: ShutdownHandle,
+    mut next: impl FnMut() -> Option<io::Result<TcpStream>>,
+    live: bool,
+) -> io::Result<ShutdownOutcome> {
+    let database = match Database::start(config.engine, handle.clone()) {
+        Ok(db) => db,
+        Err(e) => {
+            handle.shutdown();
+            handle.stopped();
+            return Err(e);
+        }
+    };
+    let mut workers = Workers::default();
+    let result = loop {
+        workers.reap();
+        if handle.draining() || database.failed() {
+            break Ok(());
+        }
+        let Some(connection) = next() else {
+            break Ok(());
         };
-
-        let port = stream.local_addr().ok().map(|address| address.port());
-        let worker = accept(port)?;
-
-        // Drop completed handles as new clients arrive. Never wait for a
-        // live worker in the accept loop.
-        workers.retain(|worker| !worker.is_finished());
-        match thread::Builder::new()
-            .name("ferrumdb-client".into())
-            .spawn(move || {
-                if let Err(error) = handle_connection(stream, worker) {
-                    eprintln!("Client error: {error}");
+        match connection {
+            Ok(socket) => {
+                if let Err(e) = workers.start(socket, &database, &handle, config) {
+                    break Err(e);
                 }
-            }) {
-            Ok(worker) => workers.push(worker),
-            // Dropping the unstarted closure closes only this client's socket.
-            Err(error) => eprintln!("Cannot start client worker: {error}"),
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock && live => {
+                handle.wait_for_activity(Duration::from_millis(5));
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::ConnectionReset
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => break Err(e),
         }
+    };
+    drop(next); // release the listening socket before waiting for any worker
+    if live || result.is_err() || database.failed() {
+        handle.shutdown();
     }
-
-    for worker in workers {
-        if worker.join().is_err() {
-            eprintln!("Client worker panicked");
-        }
-    }
-    Ok(())
+    let outcome = workers.finish(&handle, config.shutdown_grace);
+    let engine_result = database.finish();
+    handle.stopped();
+    engine_result?;
+    result?;
+    Ok(outcome)
 }
-
-fn handle_connection(mut stream: TcpStream, mut worker: Worker) -> io::Result<()> {
+fn handle_connection(
+    mut stream: &TcpStream,
+    mut worker: Worker,
+    handle: &ShutdownHandle,
+    config: &ServerConfig,
+) -> io::Result<Close> {
+    stream.set_nonblocking(false)?;
+    // Bound read polling even on platforms where shutdown(Read) alone may
+    // not wake a pending receive. A poll timeout is not an idle expiry.
+    let poll = Duration::from_millis(100);
+    let idle = if config.idle_timeout.is_zero() {
+        stream.read_timeout()?
+    } else {
+        Some(config.idle_timeout)
+    };
+    stream.set_read_timeout(Some(idle.map_or(poll, |timeout| timeout.min(poll))))?;
     #[cfg(feature = "bench-nodelay")]
     stream.set_nodelay(true)?;
     #[cfg(feature = "lock-metrics")]
@@ -211,22 +366,44 @@ fn handle_connection(mut stream: TcpStream, mut worker: Worker) -> io::Result<()
     let mut output = Vec::new();
 
     loop {
-        let count = match stream.read(&mut input) {
-            Ok(0) => {
-                if decoder.finish().is_err() {
-                    worker.protocol_error()?;
-                    // A peer that half-closed its write side can still read errors.
-                    reply(
-                        &mut stream,
-                        &mut output,
-                        Frame::Error("ERR truncated request".into()),
-                    )?;
-                }
-                return Ok(());
+        // Database execution and response delivery consume no idle budget.
+        let waiting = Instant::now();
+        let count = loop {
+            if handle.draining() {
+                return Ok(Close::Other);
             }
-            Ok(count) => count,
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            let read = stream.read(&mut input);
+            if handle.draining() {
+                return Ok(Close::Other);
+            }
+            match read {
+                Ok(0) => {
+                    if decoder.finish().is_err() {
+                        worker.protocol_error()?;
+                        // A peer that half-closed its write side can still read errors.
+                        reply(
+                            stream,
+                            &mut output,
+                            Frame::Error("ERR truncated request".into()),
+                            config.write_timeout,
+                        )?;
+                        return Ok(Close::Other);
+                    }
+                    return Ok(Close::Eof);
+                }
+                Ok(count) => break count,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                    ) =>
+                {
+                    if idle.is_some_and(|limit| waiting.elapsed() >= limit) {
+                        return Ok(Close::Idle);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         };
 
         // A read may end inside a frame or contain several pipelined requests.
@@ -236,12 +413,17 @@ fn handle_connection(mut stream: TcpStream, mut worker: Worker) -> io::Result<()
                 Ok(result) => result,
                 // There is no reliable next frame boundary after a framing error.
                 Err(_) => {
+                    if handle.draining() {
+                        return Ok(Close::Other);
+                    }
                     worker.protocol_error()?;
-                    return reply(
-                        &mut stream,
+                    reply(
+                        stream,
                         &mut output,
                         Frame::Error("ERR protocol error".into()),
-                    );
+                        config.write_timeout,
+                    )?;
+                    return Ok(Close::Other);
                 }
             };
             if used == 0 || used > remaining.len() {
@@ -249,22 +431,61 @@ fn handle_connection(mut stream: TcpStream, mut worker: Worker) -> io::Result<()
             }
             remaining = &remaining[used..];
             if let Some(request) = request {
+                // Passing this gate admits exactly one command, even if it
+                // must then wait for a guard or a bounded inbox slot.
+                if handle.draining() {
+                    return Ok(Close::Other);
+                }
                 let response = worker.execute(
                     request,
                     #[cfg(feature = "lock-metrics")]
                     &mut timings,
                 )?;
-                reply(&mut stream, &mut output, response)?;
+                reply(stream, &mut output, response, config.write_timeout)?;
             }
         }
     }
 }
 
-fn reply(stream: &mut TcpStream, output: &mut Vec<u8>, response: Frame) -> io::Result<()> {
+fn reply(
+    mut stream: &TcpStream,
+    output: &mut Vec<u8>,
+    response: Frame,
+    timeout: Duration,
+) -> io::Result<()> {
     output.clear();
     encode(&response, output)?;
     drop(response);
-    stream.write_all(output)
+    // Nonblocking sends make the deadline apply to the entire encoded reply.
+    // Never leave a slow reader in an uninterruptible blocking write.
+    stream.set_nonblocking(true)?;
+    write_response(&mut stream, output, timeout)?;
+    stream.set_nonblocking(false)
+}
+
+fn write_response(writer: &mut impl Write, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
+    let started = Instant::now();
+    while !bytes.is_empty() {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "response write deadline expired",
+            ));
+        }
+        // Limit how much a single syscall can hand to the OS before
+        // checking the deadline again, including on Windows loopback.
+        match writer.write(&bytes[..bytes.len().min(64 * 1024)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(remaining.min(Duration::from_millis(2)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -272,8 +493,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn response_handles_interruption_partial_progress_and_zero_writes() {
+        struct Partial(Vec<u8>, bool);
+        impl Write for Partial {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if !self.1 {
+                    self.1 = true;
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                self.0.push(bytes[0]);
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = Partial(Vec::new(), false);
+        let data = b"\0\xff\r\n";
+        write_response(&mut writer, data, Duration::from_secs(1)).unwrap();
+        assert_eq!(writer.0, data);
+        let mut full: &mut [u8] = &mut [];
+        assert_eq!(
+            write_response(&mut full, data, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::WriteZero
+        );
+    }
+
+    #[test]
     fn poisoned_state_refuses_further_access() {
-        let shared = Arc::new(Mutex::new(ServerState::new()));
+        let shared = Arc::new(Mutex::new(ServerState::new(ShutdownHandle::new(1))));
         let worker = Arc::clone(&shared);
         let result = thread::spawn(move || {
             let _guard = lock_state(&worker).unwrap();

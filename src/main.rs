@@ -1,39 +1,81 @@
+use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
+use std::collections::HashSet;
 use std::env;
+use std::io::{self, BufRead};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use ferrumdb::server;
+const HELP: &str = "Usage: ferrumdb [OPTIONS]
+  --port PORT             Loopback port 0..=65535 (default 6380, 0 selects a free port)
+  --engine ENGINE         mutex (default) or dedicated
+  --queue-capacity COUNT  Dedicated inbox size 1..=65536 (default 1024)
+  --max-clients COUNT     Positive connection limit (default 128)
+  --idle-timeout SECONDS  Read inactivity threshold (default 0, disabled)
+  --write-timeout SECONDS Positive whole-response write deadline (default 30)
+  --shutdown-grace SECONDS Positive drain window before socket closure (default 5)
+  --interactive           Read shutdown or quit from local stdin
+  --version               Print the version and exit
+  --help                  Print this help and exit";
 
-const DEFAULT_PORT: u16 = 6380;
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Version,
+    Help,
+    Serve(ServerConfig, bool),
+}
 
-fn parse(
-    mut args: impl Iterator<Item = std::ffi::OsString>,
-) -> Result<Option<(u16, server::Engine)>, String> {
-    let mut port = None;
-    let mut engine = None;
+fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, String> {
+    let mut config = ServerConfig::default();
+    let mut dedicated = false;
     let mut capacity = None;
+    let mut interactive = false;
+    let mut seen = HashSet::new();
     while let Some(flag) = args.next() {
-        if flag == "--version" {
-            if port.is_none() && engine.is_none() && capacity.is_none() && args.next().is_none() {
-                return Ok(None);
+        let flag = flag.into_string().map_err(|_| "invalid option encoding")?;
+        if !seen.insert(flag.clone()) {
+            return Err(format!("duplicate option {flag}"));
+        }
+        match flag.as_str() {
+            "--version" | "--help" => {
+                if seen.len() != 1 || args.next().is_some() {
+                    return Err(format!("{flag} must be used alone"));
+                }
+                return Ok(if flag == "--version" {
+                    Action::Version
+                } else {
+                    Action::Help
+                });
             }
-            return Err("--version must be used alone".into());
+            "--interactive" => {
+                interactive = true;
+                continue;
+            }
+            "--port" | "--engine" | "--queue-capacity" | "--max-clients" | "--idle-timeout"
+            | "--write-timeout" | "--shutdown-grace" => {}
+            _ => return Err(format!("unknown option {flag}")),
         }
         let value = args
             .next()
             .and_then(|s| s.into_string().ok())
-            .ok_or_else(|| format!("missing or invalid value for {}", flag.to_string_lossy()))?;
-        match flag.to_str() {
-            Some("--port") if port.is_none() => {
-                port = Some(value.parse::<u16>().map_err(|_| "port must be 0..=65535")?);
-            }
-            Some("--engine") if engine.is_none() => {
-                engine = Some(match value.as_str() {
+            .ok_or_else(|| format!("missing or invalid value for {flag}"))?;
+        let seconds = || {
+            value
+                .parse::<u64>()
+                .map(Duration::from_secs)
+                .map_err(|_| format!("{flag} requires whole nonnegative seconds"))
+        };
+        match flag.as_str() {
+            "--port" => config
+                .address
+                .set_port(value.parse().map_err(|_| "port must be 0..=65535")?),
+            "--engine" => {
+                dedicated = match value.as_str() {
                     "mutex" => false,
                     "dedicated" => true,
                     _ => return Err("engine must be mutex or dedicated".into()),
-                });
+                }
             }
-            Some("--queue-capacity") if capacity.is_none() => {
+            "--queue-capacity" => {
                 capacity = Some(
                     value
                         .parse::<usize>()
@@ -42,75 +84,150 @@ fn parse(
                         .ok_or_else(|| {
                             format!("queue capacity must be 1..={}", server::MAX_CAPACITY)
                         })?,
-                );
+                )
             }
-            _ => {
-                return Err(format!(
-                    "unknown or duplicate option {}",
-                    flag.to_string_lossy()
-                ));
+            "--max-clients" => {
+                config.max_clients = value
+                    .parse()
+                    .map_err(|_| "max clients must be a positive integer")?
             }
+            "--idle-timeout" => config.idle_timeout = seconds()?,
+            "--write-timeout" => config.write_timeout = seconds()?,
+            "--shutdown-grace" => config.shutdown_grace = seconds()?,
+            _ => return Err(format!("unknown option {flag}")),
         }
     }
-    let engine = match engine {
-        Some(true) => server::Engine::Dedicated {
+    if dedicated {
+        config.engine = Engine::Dedicated {
             queue_capacity: capacity.unwrap_or(server::DEFAULT_CAPACITY),
-        },
-        _ if capacity.is_some() => {
-            return Err("--queue-capacity requires --engine dedicated".into());
+        };
+    } else if capacity.is_some() {
+        return Err("--queue-capacity requires --engine dedicated".into());
+    }
+    config.validate().map_err(|e| e.to_string())?;
+    Ok(Action::Serve(config, interactive))
+}
+
+fn terminal(handle: ShutdownHandle) {
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        match line.trim() {
+            "shutdown" | "quit" => break,
+            _ => eprintln!("Type shutdown or quit to stop FerrumDB."),
         }
-        _ => server::Engine::Mutex,
+    }
+    // EOF in explicitly interactive mode also requests a drain.
+    handle.shutdown();
+}
+
+fn run(config: ServerConfig, interactive: bool) -> io::Result<()> {
+    let server = Server::bind(config)?;
+    println!("Listening on {}", server.local_addr()?);
+    if interactive {
+        let handle = server.shutdown_handle();
+        // Never join a blocked terminal read on a fatal server error.
+        std::thread::Builder::new()
+            .name("ferrumdb-terminal".into())
+            .spawn(move || terminal(handle))?;
+    }
+    let outcome = server.run()?;
+    let c = outcome.clients;
+    let status = if outcome.worker_panics != 0 {
+        "worker-failure"
+    } else if outcome.grace_expired {
+        "grace-expired"
+    } else {
+        "graceful"
     };
-    Ok(Some((port.unwrap_or(DEFAULT_PORT), engine)))
+    println!(
+        "Shutdown {status} active={} peak={} accepted={} admitted={} rejected={} shutdown_rejections={} closed={} idle={} write_timeouts={} spawn_failures={} forced={} joined={} panics={}",
+        c.active,
+        c.peak,
+        c.accepted,
+        c.admitted,
+        c.rejected,
+        c.shutdown_rejections,
+        c.closed,
+        c.idle_disconnects,
+        c.write_timeouts,
+        c.worker_creation_failures,
+        outcome.forced_sockets,
+        outcome.workers_joined,
+        outcome.worker_panics
+    );
+    if outcome.worker_panics != 0 {
+        return Err(io::Error::other("client worker panicked"));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
-    let (port, engine) = match parse(env::args_os().skip(1)) {
-        Ok(None) => {
-            println!("FerrumDB v{}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        Ok(Some(config)) => config,
+    let action = match parse(env::args_os().skip(1)) {
+        Ok(action) => action,
         Err(error) => {
-            eprintln!(
-                "{error}\nUsage: ferrumdb [--version | [--port PORT] [--engine mutex|dedicated] [--queue-capacity COUNT]]"
-            );
+            eprintln!("{error}\n{HELP}");
             return ExitCode::FAILURE;
         }
     };
-
+    if action == Action::Help {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     println!("FerrumDB v{}", env!("CARGO_PKG_VERSION"));
-    let listener = match server::bind(&format!("127.0.0.1:{port}")) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("Startup error: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match listener.local_addr() {
-        Ok(address) => println!("Listening on {address}"),
-        Err(error) => {
-            eprintln!("Cannot determine listening address: {error}");
-            return ExitCode::FAILURE;
-        }
+    if let Action::Serve(config, interactive) = action
+        && let Err(error) = run(config, interactive)
+    {
+        eprintln!("Server error: {error}");
+        return ExitCode::FAILURE;
     }
-
-    match server::serve_with_engine(listener.incoming(), engine) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Server error: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use server::Engine;
+    fn action(s: &str) -> Result<Action, String> {
+        parse(s.split_whitespace().map(Into::into))
+    }
 
     fn options(s: &str) -> Result<Option<(u16, Engine)>, String> {
-        parse(s.split_whitespace().map(Into::into))
+        match action(s)? {
+            Action::Serve(config, _) => Ok(Some((config.address.port(), config.engine))),
+            _ => Ok(None),
+        }
+    }
+
+    #[test]
+    fn lifecycle_options_and_help() {
+        assert_eq!(action("--help"), Ok(Action::Help));
+        assert_eq!(action("--version"), Ok(Action::Version));
+        let Ok(Action::Serve(c, true)) = action(
+            "--max-clients 3 --write-timeout 2 --idle-timeout 0 --interactive --shutdown-grace 1",
+        ) else {
+            panic!()
+        };
+        assert_eq!(c.max_clients, 3);
+        assert!(c.idle_timeout.is_zero());
+        assert_eq!(c.write_timeout, Duration::from_secs(2));
+        assert_eq!(c.shutdown_grace, Duration::from_secs(1));
+        for arg in [
+            "--max-clients 0",
+            "--max-clients -3",
+            "--max-clients 18446744073709551616",
+            "--idle-timeout -1",
+            "--idle-timeout 1.5",
+            "--idle-timeout 18446744073709551615",
+            "--write-timeout 0",
+            "--write-timeout -5",
+            "--shutdown-grace 0",
+            "--shutdown-grace -1",
+            "--shutdown-grace 18446744073709551616",
+            "--interactive --interactive",
+            "--help --port 1",
+            "--bogus",
+        ] {
+            assert!(action(arg).is_err(), "{arg}");
+        }
     }
 
     #[test]

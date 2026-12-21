@@ -1,11 +1,11 @@
 //! One server's lifetime and events. Storage owns its own mutation counters.
 
+use crate::lifecycle::ShutdownHandle;
 use std::time::Instant;
 
 pub(crate) struct Runtime {
     started: Instant,
-    pub(crate) tcp_port: Option<u16>,
-    pub(crate) connections: u64,
+    pub(crate) lifecycle: ShutdownHandle,
     pub(crate) processed: u64,
     pub(crate) succeeded: u64,
     pub(crate) command_errors: u64,
@@ -13,11 +13,10 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(lifecycle: ShutdownHandle) -> Self {
         Self {
             started: Instant::now(),
-            tcp_port: None,
-            connections: 0,
+            lifecycle,
             processed: 0,
             succeeded: 0,
             command_errors: 0,
@@ -27,11 +26,6 @@ impl Runtime {
 
     pub(crate) fn uptime(&self, now: Instant) -> u64 {
         now.saturating_duration_since(self.started).as_secs()
-    }
-
-    pub(crate) fn accepted(&mut self, port: Option<u16>) {
-        self.tcp_port = port;
-        self.connections = self.connections.saturating_add(1);
     }
 
     pub(crate) fn completed(&mut self, failed: bool) {
@@ -56,7 +50,7 @@ mod tests {
 
     #[test]
     fn uptime_uses_elapsed_whole_seconds_without_sleeping() {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new(ShutdownHandle::new(128));
         let start = runtime.started;
         assert_eq!(runtime.uptime(start), 0);
         assert_eq!(runtime.uptime(start + Duration::from_millis(999)), 0);
@@ -66,17 +60,14 @@ mod tests {
 
     #[test]
     fn event_counters_saturate_independently() {
-        let mut runtime = Runtime::new();
-        runtime.connections = u64::MAX;
+        let mut runtime = Runtime::new(ShutdownHandle::new(128));
         runtime.processed = u64::MAX;
         runtime.succeeded = u64::MAX;
         runtime.command_errors = u64::MAX;
         runtime.protocol_errors = u64::MAX;
-        runtime.accepted(Some(1234));
         runtime.completed(true);
         runtime.completed(false);
         runtime.protocol_error();
-        assert_eq!(runtime.connections, u64::MAX);
         assert_eq!(runtime.processed, u64::MAX);
         assert_eq!(runtime.succeeded, u64::MAX);
         assert_eq!(runtime.command_errors, u64::MAX);

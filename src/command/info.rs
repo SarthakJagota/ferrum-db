@@ -11,6 +11,7 @@ use crate::storage::{StorageStats, Store};
 #[derive(Default)]
 struct Sections {
     server: bool,
+    clients: bool,
     memory: bool,
     stats: bool,
     keyspace: bool,
@@ -19,6 +20,7 @@ struct Sections {
 impl Sections {
     const ALL: Self = Self {
         server: true,
+        clients: true,
         memory: true,
         stats: true,
         keyspace: true,
@@ -41,6 +43,8 @@ impl Sections {
                 return Self::ALL;
             } else if name.eq_ignore_ascii_case(b"SERVER") {
                 selected.server = true;
+            } else if name.eq_ignore_ascii_case(b"CLIENTS") {
+                selected.clients = true;
             } else if name.eq_ignore_ascii_case(b"MEMORY") {
                 selected.memory = true;
             } else if name.eq_ignore_ascii_case(b"STATS") {
@@ -75,6 +79,7 @@ fn render(
     storage: StorageStats,
     runtime: Option<&Runtime>,
 ) -> fmt::Result {
+    let clients = runtime.map(|live| live.lifecycle.clients());
     if sections.server {
         heading(out, "Server")?;
         write!(out, "ferrumdb_version:{}\r\n", env!("CARGO_PKG_VERSION"))?;
@@ -85,7 +90,7 @@ fn render(
                 "uptime_in_seconds:{seconds}\r\nuptime_in_days:{}\r\n",
                 seconds / 86_400
             )?;
-            if let Some(port) = live.tcp_port {
+            if let Some(port) = clients.and_then(|c| c.port) {
                 write!(out, "tcp_port:{port}\r\n")?;
             }
         }
@@ -95,6 +100,29 @@ fn render(
             usize::BITS,
             std::env::consts::OS
         )?;
+    }
+    if sections.clients
+        && let Some(c) = clients
+    {
+        heading(out, "Clients")?;
+        write!(
+            out,
+            "connected_clients:{}\r\nmaxclients:{}\r\nferrumdb_peak_clients:{}\r\n",
+            c.active, c.max_clients, c.peak
+        )?;
+        for (name, value) in [
+            ("accepted_connections", c.accepted),
+            ("admitted_connections", c.admitted),
+            ("rejected_connections", c.rejected),
+            ("shutdown_rejections", c.shutdown_rejections),
+            ("closed_connections", c.closed),
+            ("normal_closes", c.normal_closes),
+            ("idle_disconnects", c.idle_disconnects),
+            ("worker_creation_failures", c.worker_creation_failures),
+            ("write_timeouts", c.write_timeouts),
+        ] {
+            write!(out, "ferrumdb_{name}:{value}\r\n")?;
+        }
     }
     if sections.memory {
         heading(out, "Memory")?;
@@ -117,8 +145,8 @@ fn render(
     }
     if sections.stats {
         heading(out, "Stats")?;
-        if let Some(live) = runtime {
-            write!(out, "total_connections_received:{}\r\n", live.connections)?;
+        if let (Some(live), Some(c)) = (runtime, clients) {
+            write!(out, "total_connections_received:{}\r\n", c.accepted)?;
             write!(out, "total_commands_processed:{}\r\n", live.processed)?;
             write!(out, "ferrumdb_commands_succeeded:{}\r\n", live.succeeded)?;
             write!(out, "ferrumdb_command_errors:{}\r\n", live.command_errors)?;
