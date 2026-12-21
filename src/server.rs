@@ -8,6 +8,7 @@ use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
 
+mod dedicated;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
 
@@ -51,7 +52,115 @@ pub fn bind(address: &str) -> io::Result<TcpListener> {
 /// Give each accepted stream a worker. Finite inputs wait for live workers
 /// after the last accept, so callers can observe a fully drained server.
 pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Result<()> {
-    let shared = Arc::new(Mutex::new(ServerState::new()));
+    serve_with_engine(incoming, Engine::Mutex)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    #[default]
+    Mutex,
+    Dedicated {
+        queue_capacity: usize,
+    },
+}
+
+pub const DEFAULT_CAPACITY: usize = 1024;
+pub const MAX_CAPACITY: usize = 65536;
+
+pub fn serve_with_engine(
+    incoming: impl Iterator<Item = io::Result<TcpStream>>,
+    engine: Engine,
+) -> io::Result<()> {
+    match engine {
+        Engine::Mutex => {
+            let shared = Arc::new(Mutex::new(ServerState::new()));
+            serve_workers(incoming, |port| {
+                lock_state(&shared)?.runtime.accepted(port);
+                Ok(Worker::Mutex(Arc::clone(&shared)))
+            })?;
+            // A panic on the final connection can poison state after the last accept.
+            drop(lock_state(&shared)?);
+            Ok(())
+        }
+        Engine::Dedicated { queue_capacity } => {
+            if !(1..=MAX_CAPACITY).contains(&queue_capacity) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "invalid queue capacity",
+                ));
+            }
+            let owner = dedicated::Owner::start(queue_capacity)?;
+            let result = serve_workers(incoming, |port| owner.accept(port).map(Worker::Dedicated));
+            owner.shutdown()?;
+            result
+        }
+    }
+}
+
+enum Worker {
+    Mutex(SharedState),
+    Dedicated(dedicated::Session),
+}
+
+impl Worker {
+    fn protocol_error(&self) -> io::Result<()> {
+        match self {
+            Self::Mutex(shared) => {
+                lock_state(shared)?.runtime.protocol_error();
+                Ok(())
+            }
+            Self::Dedicated(session) => session.protocol_error(),
+        }
+    }
+
+    fn execute(
+        &mut self,
+        request: Frame,
+        #[cfg(feature = "lock-metrics")] timings: &mut metrics::WorkerTimings,
+    ) -> io::Result<Frame> {
+        match self {
+            Self::Mutex(shared) => {
+                #[cfg(feature = "lock-metrics")]
+                let command = metrics::command(&request);
+                #[cfg(feature = "lock-metrics")]
+                let requested = std::time::Instant::now();
+                #[cfg(feature = "lock-metrics")]
+                let (acquired, releasing);
+                let response = {
+                    let mut state = lock_state(shared)?;
+                    #[cfg(feature = "lock-metrics")]
+                    {
+                        acquired = std::time::Instant::now();
+                    }
+                    let response = state.execute(request);
+                    #[cfg(feature = "lock-metrics")]
+                    {
+                        releasing = std::time::Instant::now();
+                    }
+                    response
+                };
+                #[cfg(feature = "lock-metrics")]
+                timings.locks.record(
+                    command,
+                    requested,
+                    acquired - requested,
+                    releasing - acquired,
+                );
+                Ok(response)
+            }
+            Self::Dedicated(session) => session.execute(
+                request,
+                #[cfg(feature = "lock-metrics")]
+                &mut timings.queue,
+            ),
+        }
+    }
+}
+
+fn serve_workers(
+    incoming: impl Iterator<Item = io::Result<TcpStream>>,
+    accept: impl Fn(Option<u16>) -> io::Result<Worker>,
+) -> io::Result<()> {
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     for connection in incoming {
         let stream = match connection {
@@ -66,20 +175,18 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
         };
 
         let port = stream.local_addr().ok().map(|address| address.port());
-        {
-            let mut state = lock_state(&shared)?;
-            state.runtime.accepted(port);
-        }
+        let worker = accept(port)?;
 
         // Drop completed handles as new clients arrive. Never wait for a
         // live worker in the accept loop.
         workers.retain(|worker| !worker.is_finished());
-        let state = Arc::clone(&shared);
-        match thread::Builder::new().spawn(move || {
-            if let Err(error) = handle_connection(stream, &state) {
-                eprintln!("Client error: {error}");
-            }
-        }) {
+        match thread::Builder::new()
+            .name("ferrumdb-client".into())
+            .spawn(move || {
+                if let Err(error) = handle_connection(stream, worker) {
+                    eprintln!("Client error: {error}");
+                }
+            }) {
             Ok(worker) => workers.push(worker),
             // Dropping the unstarted closure closes only this client's socket.
             Err(error) => eprintln!("Cannot start client worker: {error}"),
@@ -91,16 +198,14 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
             eprintln!("Client worker panicked");
         }
     }
-    // A panic on the final connection can poison state after the last accept.
-    drop(lock_state(&shared)?);
     Ok(())
 }
 
-fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<()> {
+fn handle_connection(mut stream: TcpStream, mut worker: Worker) -> io::Result<()> {
     #[cfg(feature = "bench-nodelay")]
     stream.set_nodelay(true)?;
     #[cfg(feature = "lock-metrics")]
-    let mut timings = metrics::Timings::new(stream.peer_addr()?.port());
+    let mut timings = metrics::WorkerTimings::new(stream.peer_addr()?.port());
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut output = Vec::new();
@@ -109,7 +214,7 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
         let count = match stream.read(&mut input) {
             Ok(0) => {
                 if decoder.finish().is_err() {
-                    lock_state(shared)?.runtime.protocol_error();
+                    worker.protocol_error()?;
                     // A peer that half-closed its write side can still read errors.
                     reply(
                         &mut stream,
@@ -131,7 +236,7 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
                 Ok(result) => result,
                 // There is no reliable next frame boundary after a framing error.
                 Err(_) => {
-                    lock_state(shared)?.runtime.protocol_error();
+                    worker.protocol_error()?;
                     return reply(
                         &mut stream,
                         &mut output,
@@ -144,34 +249,11 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
             }
             remaining = &remaining[used..];
             if let Some(request) = request {
-                // Lock only for one complete command. The returned frame owns
-                // its payload, so encoding and backpressure never hold the lock.
-                #[cfg(feature = "lock-metrics")]
-                let command = metrics::command(&request);
-                #[cfg(feature = "lock-metrics")]
-                let requested = std::time::Instant::now();
-                #[cfg(feature = "lock-metrics")]
-                let (acquired, releasing);
-                let response = {
-                    let mut state = lock_state(shared)?;
+                let response = worker.execute(
+                    request,
                     #[cfg(feature = "lock-metrics")]
-                    {
-                        acquired = std::time::Instant::now();
-                    }
-                    let response = state.execute(request);
-                    #[cfg(feature = "lock-metrics")]
-                    {
-                        releasing = std::time::Instant::now();
-                    }
-                    response
-                };
-                #[cfg(feature = "lock-metrics")]
-                timings.record(
-                    command,
-                    requested,
-                    acquired - requested,
-                    releasing - acquired,
-                );
+                    &mut timings,
+                )?;
                 reply(&mut stream, &mut output, response)?;
             }
         }

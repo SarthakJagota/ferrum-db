@@ -1,4 +1,4 @@
-//! Command locks only. One fixed-size summary per socket, emitted on exit.
+//! Optional command synchronization diagnostics. One fixed-size summary per socket, emitted on exit.
 use crate::protocol::Frame;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -176,9 +176,100 @@ impl Drop for Timings {
     }
 }
 
+pub(super) struct WorkerTimings {
+    pub(super) locks: Timings,
+    pub(super) queue: QueueTimings,
+}
+
+impl WorkerTimings {
+    pub(super) fn new(port: u16) -> Self {
+        let locks = Timings::new(port);
+        let queue = QueueTimings {
+            port,
+            skip: locks.skip,
+            ..Default::default()
+        };
+        Self { locks, queue }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct QueueTimings {
+    port: u16,
+    skip: u64,
+    count: u64,
+    full: u64,
+    totals: [u128; 5],
+    peaks: [u128; 5],
+}
+
+impl QueueTimings {
+    pub(super) fn record(
+        &mut self,
+        start: Instant,
+        submitted: Instant,
+        began: Instant,
+        ended: Instant,
+        full: bool,
+    ) {
+        let received = Instant::now();
+        if self.skip > 0 {
+            self.skip -= 1;
+            return;
+        }
+        self.count += 1;
+        self.full += u64::from(full);
+        // send() can return after dequeue. Only charge observable residence.
+        let times = [
+            submitted - start,
+            began.saturating_duration_since(submitted),
+            ended - began,
+            received - ended,
+            received - start,
+        ];
+        for (i, time) in times.into_iter().enumerate() {
+            let ns = time.as_nanos();
+            self.totals[i] += ns;
+            self.peaks[i] = self.peaks[i].max(ns);
+        }
+    }
+}
+
+impl Drop for QueueTimings {
+    fn drop(&mut self) {
+        if self.count != 0 {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "QUEUE [{},{},{},{:?},{:?}]",
+                self.port,
+                self.count,
+                self.full,
+                self.totals,
+                self.peaks
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queue_timings_skip_warmup_and_bound_overlapping_intervals() {
+        let mut t = QueueTimings {
+            skip: 1,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let at = |n| now + Duration::from_nanos(n);
+        t.record(now, now, now, now, true);
+        t.record(now, at(5), at(3), at(4), true);
+        t.record(now, at(1), at(7), at(9), false);
+        assert_eq!((t.count, t.full), (2, 1));
+        assert_eq!(&t.totals[..3], &[6, 6, 3]);
+        assert_eq!(&t.peaks[..3], &[5, 6, 2]);
+    }
+
     #[test]
     fn largest_late_stall_survives_bounded_retention() {
         let mut tail = Tail::new(100000);

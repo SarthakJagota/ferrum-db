@@ -1,0 +1,164 @@
+//! One bounded inbox per database, one reusable reply slot per worker.
+use super::{Frame, ServerState};
+use std::io;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+#[cfg(feature = "lock-metrics")]
+use std::time::Instant;
+
+enum Message {
+    Accepted(Option<u16>),
+    ProtocolError,
+    Execute(Frame, SyncSender<Response>),
+    Shutdown,
+}
+
+struct Response {
+    frame: Frame,
+    #[cfg(feature = "lock-metrics")]
+    began: Instant,
+    #[cfg(feature = "lock-metrics")]
+    ended: Instant,
+}
+
+fn stopped() -> io::Error {
+    io::Error::other("database owner stopped; restart required")
+}
+
+fn run(inbox: Receiver<Message>) {
+    let mut state = ServerState::new();
+    for message in inbox {
+        match message {
+            Message::Accepted(port) => state.runtime.accepted(port),
+            Message::ProtocolError => state.runtime.protocol_error(),
+            Message::Shutdown => break,
+            Message::Execute(request, reply) => {
+                #[cfg(feature = "lock-metrics")]
+                let began = Instant::now();
+                let frame = state.execute(request);
+                let result = reply.try_send(Response {
+                    frame,
+                    #[cfg(feature = "lock-metrics")]
+                    began,
+                    #[cfg(feature = "lock-metrics")]
+                    ended: Instant::now(),
+                });
+                // A disconnected worker cannot undo a mutation. Full is impossible
+                // for a live session with just one outstanding request.
+                #[cfg(feature = "lock-metrics")]
+                if result.is_err() {
+                    use std::io::Write;
+                    let _ = writeln!(io::stderr(), "ABANDONED [1]");
+                }
+                drop(result);
+            }
+        }
+    }
+}
+
+pub(super) struct Owner {
+    sender: SyncSender<Message>,
+    alive: Weak<()>,
+    thread: JoinHandle<()>,
+}
+
+impl Owner {
+    pub(super) fn start(capacity: usize) -> io::Result<Self> {
+        let (sender, inbox) = mpsc::sync_channel(capacity);
+        let lifetime = Arc::new(());
+        let alive = Arc::downgrade(&lifetime);
+        let thread = thread::Builder::new()
+            .name("ferrumdb-owner".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                run(inbox);
+            })
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot start database owner: {e}")))?;
+        Ok(Self {
+            sender,
+            alive,
+            thread,
+        })
+    }
+
+    pub(super) fn accept(&self, port: Option<u16>) -> io::Result<Session> {
+        self.sender
+            .send(Message::Accepted(port))
+            .map_err(|_| stopped())?;
+        let (reply, responses) = mpsc::sync_channel(1);
+        Ok(Session {
+            sender: self.sender.clone(),
+            alive: self.alive.clone(),
+            reply,
+            responses,
+        })
+    }
+
+    pub(super) fn shutdown(self) -> io::Result<()> {
+        // Also works on a fatal listener error with idle workers still holding senders.
+        let sent = self.sender.send(Message::Shutdown);
+        self.thread
+            .join()
+            .map_err(|_| io::Error::other("database owner panicked; restart required"))?;
+        sent.map_err(|_| stopped())
+    }
+}
+
+pub(super) struct Session {
+    sender: SyncSender<Message>,
+    alive: Weak<()>,
+    reply: SyncSender<Response>,
+    responses: Receiver<Response>,
+}
+
+impl Session {
+    pub(super) fn protocol_error(&self) -> io::Result<()> {
+        self.sender
+            .send(Message::ProtocolError)
+            .map_err(|_| stopped())
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        request: Frame,
+        #[cfg(feature = "lock-metrics")] timings: &mut super::metrics::QueueTimings,
+    ) -> io::Result<Frame> {
+        let message = Message::Execute(request, self.reply.clone());
+        #[cfg(feature = "lock-metrics")]
+        let (start, full) = {
+            let start = Instant::now();
+            let full = match self.sender.try_send(message) {
+                Ok(()) => false,
+                Err(mpsc::TrySendError::Full(msg)) => {
+                    self.sender.send(msg).map_err(|_| stopped())?;
+                    true
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return Err(stopped()),
+            };
+            (start, full)
+        };
+        #[cfg(not(feature = "lock-metrics"))]
+        self.sender.send(message).map_err(|_| stopped())?;
+        #[cfg(feature = "lock-metrics")]
+        let submitted = Instant::now();
+
+        // We retain a reply sender for reuse, so recv() alone cannot detect
+        // owner panic. Check liveness only on timeout. Never resubmit.
+        loop {
+            match self.responses.recv_timeout(Duration::from_secs(1)) {
+                Ok(response) => {
+                    #[cfg(feature = "lock-metrics")]
+                    timings.record(start, submitted, response.began, response.ended, full);
+                    return Ok(response.frame);
+                }
+                Err(RecvTimeoutError::Timeout) if self.alive.strong_count() != 0 => continue,
+                Err(_) => return Err(stopped()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
