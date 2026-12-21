@@ -1,4 +1,6 @@
 //! Closed-loop RESP2 load generator. See docs/network-benchmarks.md.
+#[path = "network_benchmark/tail.rs"]
+mod tail;
 #[path = "network_benchmark/workload.rs"]
 mod workload;
 
@@ -334,6 +336,9 @@ fn main() -> io::Result<()> {
     let ops = prepare(&c, &prefix);
     let mut control = Client::connect(c.address)?;
     populate(&mut control, &c, &ops)?;
+    if c.duration_ms > 0 {
+        return tail::run(&c, &ops, &prefix, &mut control);
+    }
     let (elapsed, mut rows) = measure(&c, &ops, &prefix, &mut control)?;
     println!("{HEADER}\n{}", csv(&c, elapsed, &mut rows));
     for r in rows {

@@ -12,6 +12,8 @@ pub struct Config {
     pub warmup: usize,
     pub seed: u64,
     pub depth: usize,
+    pub duration_ms: u64,
+    pub rate: u64,
 }
 
 impl Config {
@@ -28,7 +30,11 @@ impl Config {
             warmup: 500,
             seed: 314159,
             depth: 1,
+            duration_ms: 0,
+            rate: 0,
         };
+        let mut duration_set = false;
+        let mut operations_set = false;
         let mut args = args;
         while let Some(flag) = args.next() {
             let x = args
@@ -40,7 +46,15 @@ impl Config {
                 "--port" => port = x.parse().map_err(|_| bad())?,
                 "--workload" => c.workload = x,
                 "--clients" => c.clients = x.parse().map_err(|_| bad())?,
-                "--operations" => c.operations = x.parse().map_err(|_| bad())?,
+                "--operations" => {
+                    operations_set = true;
+                    c.operations = x.parse().map_err(|_| bad())?;
+                }
+                "--duration-ms" => {
+                    duration_set = true;
+                    c.duration_ms = x.parse().map_err(|_| bad())?;
+                }
+                "--rate" => c.rate = x.parse().map_err(|_| bad())?,
                 "--keys" => c.keys = x.parse().map_err(|_| bad())?,
                 "--size" => c.size = x.parse().map_err(|_| bad())?,
                 "--warmup" => c.warmup = x.parse().map_err(|_| bad())?,
@@ -48,6 +62,20 @@ impl Config {
                 "--depth" => c.depth = x.parse().map_err(|_| bad())?,
                 _ => return Err(bad()),
             }
+        }
+        if (duration_set
+            && (operations_set
+                || !(1..=30000).contains(&c.duration_ms)
+                || c.depth != 1
+                || !matches!(
+                    c.workload.as_str(),
+                    "ping" | "get" | "shared" | "independent"
+                )
+                || c.clients > 64
+                || c.warmup > 10000))
+            || (c.rate > 0 && (!duration_set || c.rate > 200000 || c.workload != "get"))
+        {
+            return Err(Error::other("invalid duration or arrival workload"));
         }
         let ip = host
             .parse()
