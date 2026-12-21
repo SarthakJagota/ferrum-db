@@ -1,6 +1,72 @@
 //! Command locks only. One fixed-size summary per socket, emitted on exit.
+use crate::protocol::Frame;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::io::Write;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+pub(super) fn command(request: &Frame) -> &'static str {
+    let Frame::Array(parts) = request else {
+        return "OTHER";
+    };
+    if let Some(Frame::BulkString(name)) = parts.first() {
+        for known in ["GET", "INCR", "PING"] {
+            if name.eq_ignore_ascii_case(known.as_bytes()) {
+                return known;
+            }
+        }
+    }
+    "OTHER"
+}
+
+const LIMIT: usize = 128;
+const CUTS: [u64; 6] = [100, 1000, 5000, 10000, 50000, 100000];
+type Event = (u64, u64, u64, u64, u64, &'static str);
+struct Tail {
+    origin: Instant,
+    threshold: u64,
+    above: [u64; 6],
+    eligible: u64,
+    events: BinaryHeap<Reverse<Event>>,
+}
+
+impl Tail {
+    fn new(threshold: u64) -> Self {
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        Self {
+            origin: *ORIGIN.get_or_init(Instant::now),
+            threshold,
+            above: [0; 6],
+            eligible: 0,
+            events: BinaryHeap::with_capacity(LIMIT),
+        }
+    }
+    fn add(&mut self, seq: u64, command: &'static str, requested: Instant, wait: u64, hold: u64) {
+        for (count, us) in self.above.iter_mut().zip(CUTS) {
+            *count += u64::from(wait > us * 1000);
+        }
+        // Keep the largest waits OR holds, including late events after the cap.
+        let cost = wait.max(hold);
+        if cost <= self.threshold {
+            return;
+        }
+        self.eligible += 1;
+        let event = Reverse((
+            cost,
+            seq,
+            requested.duration_since(self.origin).as_nanos() as u64,
+            wait,
+            hold,
+            command,
+        ));
+        if self.events.len() < LIMIT {
+            self.events.push(event)
+        } else if let Some(mut least) = self.events.peek_mut() {
+            *least = (*least).min(event);
+        }
+    }
+}
 
 #[derive(Default)]
 struct Distribution {
@@ -26,6 +92,7 @@ pub(super) struct Timings {
     count: u64,
     wait: Distribution,
     hold: Distribution,
+    tail: Option<Tail>,
 }
 
 impl Timings {
@@ -39,10 +106,20 @@ impl Timings {
             count: 0,
             wait: Distribution::default(),
             hold: Distribution::default(),
+            tail: std::env::var("FERRUMDB_TAIL_US")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|us| Tail::new(us.saturating_mul(1000))),
         }
     }
 
-    pub(super) fn record(&mut self, wait: Duration, hold: Duration) {
+    pub(super) fn record(
+        &mut self,
+        command: &'static str,
+        requested: Instant,
+        wait: Duration,
+        hold: Duration,
+    ) {
         if self.skip > 0 {
             self.skip -= 1;
             return;
@@ -50,11 +127,35 @@ impl Timings {
         self.count += 1;
         self.wait.add(wait);
         self.hold.add(hold);
+        if let Some(tail) = self.tail.as_mut() {
+            tail.add(
+                self.count,
+                command,
+                requested,
+                wait.as_nanos() as u64,
+                hold.as_nanos() as u64,
+            );
+        }
     }
 }
 
 impl Drop for Timings {
     fn drop(&mut self) {
+        if let Some(tail) = &self.tail {
+            let mut log = std::io::stderr().lock();
+            let _ = writeln!(
+                log,
+                "TAIL [{},{},{:?}]",
+                self.port, tail.eligible, tail.above
+            );
+            for Reverse((_, seq, at, wait, hold, cmd)) in &tail.events {
+                let _ = writeln!(
+                    log,
+                    "EVENT [{},{},{},{},{},\"{}\"]",
+                    self.port, seq, at, wait, hold, cmd
+                );
+            }
+        }
         if self.count == 0 {
             return;
         }
@@ -79,11 +180,36 @@ impl Drop for Timings {
 mod tests {
     use super::*;
     #[test]
+    fn largest_late_stall_survives_bounded_retention() {
+        let mut tail = Tail::new(100000);
+        for i in 0..200 {
+            tail.add(i, "GET", tail.origin, 100000 + i, 1);
+        }
+        tail.add(201, "GET", tail.origin, 0, 999999);
+        assert_eq!(tail.events.len(), LIMIT);
+        assert_eq!(tail.eligible, 200);
+        assert_eq!(tail.above, [199, 0, 0, 0, 0, 0]);
+        assert!(tail.events.iter().any(|Reverse(e)| e.1 == 201));
+        assert!(tail.events.iter().all(|Reverse(e)| e.1 > 1));
+    }
+
+    #[test]
+    fn command_metadata_is_an_allow_list() {
+        let input = |s: &[u8]| Frame::Array(vec![Frame::BulkString(s.to_vec())]);
+        assert_eq!(command(&input(b"gEt")), "GET");
+        assert_eq!(command(&input(b"private data")), "OTHER");
+    }
+    #[test]
     fn excludes_prefix_and_accumulates_both_distributions() {
         let mut t = Timings::new(0);
         t.skip = 1;
         for n in [100, 0, 1, 2, 3, 4] {
-            t.record(Duration::from_nanos(n), Duration::from_nanos(2 * n));
+            t.record(
+                "GET",
+                Instant::now(),
+                Duration::from_nanos(n),
+                Duration::from_nanos(2 * n),
+            );
         }
         assert_eq!(
             (t.count, t.wait.total, t.wait.max, t.hold.total, t.hold.max),

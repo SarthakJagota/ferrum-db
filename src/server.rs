@@ -97,6 +97,8 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
 }
 
 fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<()> {
+    #[cfg(feature = "bench-nodelay")]
+    stream.set_nodelay(true)?;
     #[cfg(feature = "lock-metrics")]
     let mut timings = metrics::Timings::new(stream.peer_addr()?.port());
     let mut decoder = IncrementalDecoder::new();
@@ -145,6 +147,8 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
                 // Lock only for one complete command. The returned frame owns
                 // its payload, so encoding and backpressure never hold the lock.
                 #[cfg(feature = "lock-metrics")]
+                let command = metrics::command(&request);
+                #[cfg(feature = "lock-metrics")]
                 let requested = std::time::Instant::now();
                 #[cfg(feature = "lock-metrics")]
                 let (acquired, releasing);
@@ -162,7 +166,12 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
                     response
                 };
                 #[cfg(feature = "lock-metrics")]
-                timings.record(acquired - requested, releasing - acquired);
+                timings.record(
+                    command,
+                    requested,
+                    acquired - requested,
+                    releasing - acquired,
+                );
                 reply(&mut stream, &mut output, response)?;
             }
         }
