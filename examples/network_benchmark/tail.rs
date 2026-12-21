@@ -1,4 +1,4 @@
-//! Depth-one diagnostic mode. The Phase 6B fixed-operation path stays separate.
+//! Fixed-duration diagnostic mode. The Phase 6B fixed-operation path stays separate.
 use super::*;
 use std::fs::File;
 use std::io::BufWriter;
@@ -77,10 +77,23 @@ fn drive(
         if samples.len() == LIMIT / c.clients {
             return Err(Error::other("sample budget exceeded, shorten run"));
         }
-        let index = order[samples.len() % order.len()];
-        let op = &ops[index];
-        client.input.get_mut().write_all(&op.wire)?;
-        stats.observe(c, index, op, client.read()?);
+        let first = samples.len() * c.depth;
+        let indices = (first..first + c.depth).map(|i| order[i % order.len()]);
+        if c.depth == 1 {
+            client
+                .input
+                .get_mut()
+                .write_all(&ops[order[first % order.len()]].wire)?;
+        } else {
+            client.output.clear();
+            for index in indices.clone() {
+                client.output.extend_from_slice(&ops[index].wire);
+            }
+            client.input.get_mut().write_all(&client.output)?;
+        }
+        for index in indices {
+            stats.observe(c, index, &ops[index], client.read()?);
+        }
         let done = ns(start.elapsed());
         samples.push(Sample { due, sent, done });
     }
@@ -250,9 +263,9 @@ pub(super) fn run(c: &Config, ops: &[Op], prefix: &str, control: &mut Client) ->
     if c.counter() {
         for (id, worker) in workers.iter().enumerate().take(c.slots()) {
             let expected = if c.workload == "shared" {
-                count
+                count * c.depth
             } else {
-                worker.samples.len()
+                worker.samples.len() * c.depth
             };
             if control.call(vec![b"GET".to_vec(), key(prefix, id)])?
                 != Frame::BulkString(expected.to_string().into_bytes())
@@ -309,6 +322,21 @@ mod tests {
     }
 
     #[test]
+    fn duration_matrix_accepts_writes_and_batched_reads_and_increments() {
+        for args in [
+            "--duration-ms 10 --workload set",
+            "--duration-ms 10 --workload read-heavy --clients 64",
+            "--duration-ms 10 --workload get --depth 64",
+            "--duration-ms 10 --workload shared --depth 16",
+        ] {
+            assert!(
+                Config::parse(args.split_whitespace().map(String::from)).is_ok(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_duration_combinations_are_rejected() {
         for args in [
             "--duration-ms 0",
@@ -316,7 +344,8 @@ mod tests {
             "--duration-ms 10 --operations 50",
             "--rate 25000",
             "--duration-ms 5 --depth 2",
-            "--duration-ms 10 --workload set",
+            "--duration-ms 10 --workload set --depth 2",
+            "--duration-ms 10 --workload get --depth 4 --rate 100",
             "--duration-ms 10 --rate 200001 --workload get",
         ] {
             assert!(

@@ -333,6 +333,8 @@ fn main() -> io::Result<()> {
             .unwrap()
             .as_nanos() as u64
     );
+    // The comparison runner owns a fresh server and can match key bytes across engines.
+    let prefix = std::env::var("FERRUMDB_BENCH_PREFIX").unwrap_or(prefix);
     let ops = prepare(&c, &prefix);
     let mut control = Client::connect(c.address)?;
     populate(&mut control, &c, &ops)?;

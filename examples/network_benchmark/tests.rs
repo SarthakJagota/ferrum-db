@@ -87,10 +87,9 @@ fn invalid_or_unbounded_configurations_fail_early() {
 
 #[test]
 fn unavailable_endpoint_is_an_error() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    assert!(Client::connect(address).is_err());
+    // A just-released ephemeral port can be reassigned to a parallel test.
+    // Port zero cannot be the listening port of another test server.
+    assert!(Client::connect(SocketAddr::from(([127, 0, 0, 1], 0))).is_err());
 }
 
 #[test]

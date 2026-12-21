@@ -66,10 +66,11 @@ impl Config {
         if (duration_set
             && (operations_set
                 || !(1..=30000).contains(&c.duration_ms)
-                || c.depth != 1
+                || (c.depth != 1
+                    && (c.rate != 0 || !matches!(c.workload.as_str(), "get" | "shared")))
                 || !matches!(
                     c.workload.as_str(),
-                    "ping" | "get" | "shared" | "independent"
+                    "ping" | "get" | "shared" | "independent" | "set" | "read-heavy"
                 )
                 || c.clients > 64
                 || c.warmup > 10000))

@@ -65,8 +65,8 @@ def build(directory):
 
 
 @contextmanager
-def server(binary, skip, log, *, extra_env=None):
-    process = subprocess.Popen([binary, "--port", "0"], stdout=subprocess.PIPE, stderr=log,
+def server(binary, skip, log, *, extra_env=None, options=()):
+    process = subprocess.Popen([binary, "--port", "0", *options], stdout=subprocess.PIPE, stderr=log,
                                text=True, creationflags=HIDDEN,
                                env=dict(os.environ, FERRUMDB_LOCK_SKIP=str(skip), **(extra_env or {})))
     messages = queue.Queue()

@@ -146,7 +146,10 @@ def chart(path, title, note, xs, series, units, axis="Concurrent clients", log=F
                            f'fill="{color}" opacity="{.65 if dots else 1}"><title>'
                            f'{escape(label)} · {xs[i]} · {v:,.5g}</title></circle>')
     svg.append("</g></svg>")
-    path.write_text("\n".join(svg)+"\n",encoding="utf-8")
+    content = "\n".join(svg)+"\n"
+    if path is None:
+        return content
+    path.write_text(content, encoding="utf-8")
 
 
 def plots(path, groups, workers, lock_data):
