@@ -2,7 +2,13 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 5E** adds `INFO` and independent RESP2 client verification. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 6A** supports simultaneous clients using Rust standard-library threads. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+
+## How concurrent clients share data
+
+The listener gives each socket to one worker thread. Each worker reads, decodes, encodes and writes independently. One mutex protects the database and server statistics. Workers take turns executing **one complete command** under that lock and release it before sending a reply. An idle connection leaves the database available to other workers.
+
+A client that receives `+OK` from SET can tell another client to GET that key. The reader sees that write unless another command changes the key first. Replies stay in request order on each connection. Other clients can run between commands in a pipeline. See the [concurrency guide](docs/concurrency.md) for the lock scope, worker lifetime, failure handling and a lost-update example.
 
 ## Supported commands
 
@@ -89,7 +95,7 @@ Try these operations on a fresh database. Quotation marks below delimit the exam
 | `APPEND empty ""` | `0` |
 | `DBSIZE` | `3` |
 
-DBSIZE counts distinct keys in O(1) time. STRLEN reads the vector length after a key lookup. APPEND can reuse spare capacity or allocate a larger buffer and copy the existing payload. The sequential server holds exclusive access through validation and the write. See [ownership and costs](docs/architecture.md#phase-5d-strings-and-database-size).
+DBSIZE counts distinct keys in O(1) time. STRLEN reads the vector length after a key lookup. APPEND can reuse spare capacity or allocate a larger buffer and copy the existing payload. The worker holds the same lock through size validation and the write. See [ownership and costs](docs/architecture.md#phase-5d-strings-and-database-size).
 
 ### String size policy
 
@@ -122,7 +128,7 @@ Send each operand as a bulk string. Both operands and stored values must match `
 
 [Redis rejects the minimum decrement](https://github.com/redis/redis/blob/unstable/src/t_string.c) before accessing the key because negating it would overflow. FerrumDB applies this rule even to a stored `-1`. `INCRBY` accepts that same minimum operand when the result fits. The direct storage API uses checked subtraction and can subtract the minimum from itself.
 
-The sequential server performs each read, check and write under one exclusive store borrow. A successful update counts one write and updates retained bytes, capacities and the logical peak. Errors leave data unchanged and the connection usable. Invalid operands, types and arities leave all statistics unchanged. An invalid stored integer or an out-of-range result counts one failed mutation. See the [integer command design](docs/architecture.md#phase-5c-integer-commands).
+The worker holds the server mutex through the entire read, check and write. A successful update counts one write and updates retained bytes, capacities and the logical peak. Errors leave data unchanged and the connection usable. Invalid operands, types and arities leave storage statistics unchanged and count as command errors. An invalid stored integer or an out-of-range result counts one failed mutation. See the [integer command design](docs/architecture.md#phase-5c-integer-commands).
 
 ### Pipeline example
 
@@ -158,7 +164,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Incremental RESP2 decoding across fragmented reads
 - [x] Bounded property and differential testing of the protocol library
 - [x] RESP2 over TCP with PING, ECHO, persistent connections and pipelining
-- [ ] Concurrent client connections with Tokio
+- [x] Concurrent TCP connections with one standard-library thread per client and atomic commands
+- [ ] Explore asynchronous socket I/O with Tokio
 - [x] Independent RESP2 checks with redis-py and server statistics through INFO
 - [ ] Verify the supported subset with redis-cli
 - [x] Standalone in-memory storage with binary keys and string values
@@ -406,12 +413,15 @@ Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--por
 
 ## Try the server
 
-Keep `cargo run` open. In a second terminal, run the Python 3 demonstrations. Both use only the standard library. On Windows, `py -3` can replace `python`.
+Keep `cargo run` open. In a second terminal, run the Python 3 demonstrations. All three use only the standard library. On Windows, `py -3` can replace `python`.
 
 ```sh
 python examples/resp2_client.py
 python examples/database_client.py
+python -B examples/concurrent_clients.py --clients 10 --operations 100
 ```
+
+The [concurrent demo](examples/concurrent_clients.py) keeps one coordinator and ten workers connected by default. Each worker checks a shared value, competes for a key with SET NX, writes a private key and increments a common counter 100 times. The coordinator verifies every reply from 1 through 1,000 exactly once, reads INFO STATS and removes only the demo's uniquely prefixed keys. Statistics include all activity since server startup. Use `--port` for another loopback port. This checks correctness. For storage measurements see [benchmarks](docs/benchmarks.md).
 
 The [smoke client](examples/resp2_client.py) checks four exact replies on one socket, including a pipeline of `PING hello` and a binary `ECHO`. It loops over short reads, closes the write side and checks for EOF. A mismatch, timeout or premature disconnect produces a nonzero exit code.
 
@@ -446,11 +456,12 @@ cargo build --release
 python -m venv target/interop-env
 .\target\interop-env\Scripts\python.exe -m pip --require-virtualenv install redis==8.2.1
 .\target\interop-env\Scripts\python.exe -B tests/redis_interop.py
+.\target\interop-env\Scripts\python.exe -B tests/redis_concurrency.py
 ~~~
 
-On Linux or macOS use `target/interop-env/bin/python` for the last two commands. The optional package stays under Git-ignored `target/`. The server and standard-library demos have no Python package dependency.
+On Linux or macOS use `target/interop-env/bin/python` for the last three commands. The optional package stays under Git-ignored `target/`. The server and standard-library demos have no Python package dependency.
 
-The verified configuration uses `protocol=2`, `db=0`, `driver_info=None`, one connection at a time and `pipeline(transaction=False)`. Default driver metadata caused two optional CLIENT SETINFO errors on connection. The client ignored them and continued. See the [compatibility matrix](docs/compatibility.md) for tested syntax and known gaps.
+The verified configuration uses `protocol=2`, `db=0`, `driver_info=None`, one connection per pool and `pipeline(transaction=False)`. The [concurrent check](tests/redis_concurrency.py) starts a separate private server and uses ten independent pools plus a coordinator. It verifies cross-client reads, atomic increments, conditional writes, pipeline error isolation and cleanup. Default driver metadata caused two optional CLIENT SETINFO errors on connection. The client ignored them and continued. See the [compatibility matrix](docs/compatibility.md) for tested syntax and known gaps.
 
 ## Development checks
 
@@ -462,6 +473,8 @@ cargo check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+Run `cargo test --test concurrency` for coordinated TCP races. Add `-- --test-threads=1` to run the tests one at a time while each test still uses concurrent clients.
 
 Run `cargo test --lib command::tests` to check dispatch without sockets or `cargo test --test tcp_server` for TCP exchanges. Run `cargo test --lib --test resp2_decoder --test resp2_incremental` for decoder checks or `cargo test --test resp2_encoder` for the encoder. Networking tests bind to `127.0.0.1:0` so the OS assigns a free port to each test. You can run them while the server is listening on port 6380.
 
@@ -532,6 +545,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. One blocking connection runs at a time. An idle sender or slow reader can stall all queued clients because production sockets have no timeout. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The executable has no admission limit or socket deadlines. Idle clients and slow readers can exhaust resources, and large commands delay other commands under the single mutex. A panic that poisons the shared state requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

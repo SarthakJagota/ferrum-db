@@ -1,6 +1,6 @@
 # FerrumDB Redis compatibility
 
-FerrumDB 0.1.0 implements a subset of Redis operations over RESP2. The results below cover the current sequential, in-memory server on loopback. This is an educational project with no production readiness claim.
+FerrumDB 0.1.0 implements a subset of Redis operations over RESP2. The results below cover the in-memory, thread-per-connection server on loopback. This is an educational project with no production readiness claim.
 
 ## Command matrix
 
@@ -29,18 +29,25 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 
 ## Protocol and limits
 
-- Ordered pipelines are supported. Each completed request gets one response. Use `transaction=False`. Transactions and rollback are unavailable.
+- Simultaneous RESP2 connections share a single volatile database. Workers process one command at a time under one server mutex. A complete MSET is visible as a unit, MGET reads a consistent set of values and INFO observes one snapshot. See [concurrency and ordering](concurrency.md).
+- A worker replies in request order on its connection. Commands on other connections can run between pipeline entries. Use `transaction=False`. There is no cross-client scheduling guarantee, transaction or rollback. A failed write to the socket can hide a completed mutation from the caller.
 - Incoming bulk strings are capped at 16 MiB and complete requests at 32 MiB. The [decoder limits](architecture.md#decoder-limits) also bound lines, arrays, nesting and node count.
 - The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
 - [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. Expiration fields are always zero. [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
-- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, expiration, eviction, persistence, replication and concurrent client handling are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, expiration, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
 
 ## Reproduce the independent check
 
 Use the [isolated environment instructions](../README.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 16 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
 
-Use `redis.Redis(host="127.0.0.1", port=port, db=0, protocol=2, driver_info=None, decode_responses=False, max_connections=1)` with the verified redis-py version. A single connection per pool and explicit context closure matter because an idle client can block the next one. A non-transactional pipeline returned `[True, 42, b"42", 7, 7, 3]` after SET, INCR, GET, APPEND, STRLEN and DBSIZE.
+Use `redis.Redis(host="127.0.0.1", port=port, db=0, protocol=2, driver_info=None, decode_responses=False, max_connections=1)` with the verified redis-py version. Each pool has one connection. The original check opens clients in sequence to isolate handshake and reconnect counters. A non-transactional pipeline returned `[True, 42, b"42", 7, 7, 3]` after SET, INCR, GET, APPEND, STRLEN and DBSIZE.
+
+### Concurrent redis-py results
+
+The [separate concurrent check](../tests/redis_concurrency.py) starts another private release binary. With redis-py 8.2.1, ten workers and one coordinator established eleven independent RESP2 connections. Every worker received PONG and read the coordinator's value before the start barrier opened. Exactly one SET NX won, nine returned nil and GET matched the winner. Ten non-transactional pipelines returned all 1,000 INCR results exactly once with a final value of `1000`. Replies were ordered within each connection.
+
+An intentional INCR on non-numeric data yielded one command error and zero protocol errors. Subsequent operations succeeded on that same connection, and the invalid value stayed intact. The coordinator removed fourteen keys. After those clients closed, a fresh connection observed DBSIZE zero. These checks cover correctness for the supported subset. They do not measure throughput or establish production capacity.
 
 ### Initialization behavior
 

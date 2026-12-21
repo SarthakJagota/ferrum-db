@@ -1,12 +1,30 @@
 # FerrumDB architecture
 
+## Phase 6A concurrent TCP server
+
+[The server](../src/server.rs) accepts loopback streams and moves each into its own operating-system thread. Each worker owns the socket, a 4 KiB read buffer, an incremental decoder and a reusable output vector. The listener and workers share one `Arc<Mutex<ServerState>>` per call to `serve`. A worker acquires the mutex for a complete command and its accounting. Only one command can execute at a time, while other workers can make progress on network I/O.
+
+```mermaid
+flowchart LR
+    A["Accept loop"] -->|move socket A| W1["Worker A · decoder and buffers"]
+    A -->|move socket B| W2["Worker B · decoder and buffers"]
+    W1 -->|complete request| M["One mutex · Store and Runtime"]
+    W2 -->|complete request| M
+    M -->|owned frame A| R1["A encodes and writes"]
+    M -->|owned frame B| R2["B encodes and writes"]
+    R1 --> W1
+    R2 --> W2
+```
+
+The server keeps synchronization out of the protocol, command and storage APIs. Incoming connections and terminal framing errors need short counter updates. The guard never spans a network operation. The [concurrency guide](concurrency.md) illustrates the exact scopes, command ordering, poisoning policy, worker cleanup and limits. See [real TCP tests](../tests/concurrency.rs) and the [concurrent redis-py check](../tests/redis_concurrency.py).
+
 ## Phase 5E server observability
 
 FerrumDB exposes a subset of [Redis INFO](https://redis.io/docs/latest/commands/info/) using the same RESP2 bulk-string framing as GET. The [compatibility matrix](compatibility.md) lists the supported syntax and independent client results.
 
 ### Runtime ownership and timing
 
-Each call to [server::serve](../src/server.rs) creates one [Runtime](../src/runtime.rs) and one Store before asking for the first connection. Both live through all accepted connections and disappear together on shutdown. Every server instance starts with fresh counters. Runtime owns the monotonic start instant, current local TCP port and event counters. Storage owns all key data and mutation statistics. The protocol decoder owns only the current connection's framing state.
+Each call to [server::serve](../src/server.rs) creates one [Runtime](../src/runtime.rs) and one Store before asking for the first connection. Both live in the same shared allocation until the last strong owner drops it. Every server instance starts with fresh counters. Runtime owns the monotonic start instant, current local TCP port and event counters. Storage owns all key data and mutation statistics. The protocol decoder owns only the current connection's framing state.
 
 The listener binds to loopback. The default is port 6380. With `--port 0` the OS assigns an available port and the executable prints the bound address. The iterator-based server obtains the actual local port from the accepted stream. If the OS cannot supply a local address, INFO omits that field. `Instant` measures elapsed whole seconds from the start of the serve loop, including idle time before the first accept. Days are complete 86,400-second intervals from the same sample. Cargo supplies `ferrumdb_version`. `usize::BITS` and `std::env::consts::OS` report target pointer width and OS. There is no simulated Redis version.
 
@@ -16,7 +34,7 @@ The public `command::execute(request, &mut store)` remains available. Direct cal
 
 | Event or field | Definition |
 | --- | --- |
-| `total_connections_received` | Streams successfully yielded by the accept loop, including the current connection and clients that send no command. Skipped accept errors do not count. |
+| `total_connections_received` | Streams successfully yielded by the accept loop, including the current connection and clients that send no command. A worker creation failure still counts the accepted socket. Skipped accept errors do not count. |
 | `total_commands_processed` | Complete top-level RESP2 frames dispatched and finished, including wrong shapes, unsupported commands and other command errors. A pipeline contributes once per completed frame. |
 | `ferrumdb_commands_succeeded` | Completed requests returning any non-error frame, including reads, nil results, rejected NX or XX conditions, and INFO. |
 | `ferrumdb_command_errors` | Complete requests returning a command error frame. Includes invalid arity, shape, command name, numeric input and policy violations. |
@@ -56,11 +74,11 @@ Each row has an exact integer byte measurement and a display companion with `_hu
 
 For example, one demonstration held 259 key bytes and 20 value bytes. Its 279 logical bytes occupied buffers with 303 bytes of combined capacity. Cleanup reduced both live totals to zero and left a 351-byte logical peak from later writes. Capacity can vary with allocation history. These fields exclude the map, allocator bookkeeping and connection buffers. FerrumDB has no process RSS, fragmentation or allocator measurements. See [accounting details](#phase-4c-memory-accounting).
 
-### Verification and future concurrency
+### Verification and synchronized snapshots
 
 [Unit tests](../src/command/tests/info.rs) check exact bytes, filtering, binary inputs and unchanged storage counters. Runtime tests advance a supplied Instant without sleeping. [TCP tests](../tests/tcp_server.rs) cover ephemeral ports, ordered snapshots, failed reply writes, protocol failures and reconnects. The [optional independent client](../tests/redis_interop.py) checks parsed fields through redis-py and reports optional initialization failures separately.
 
-The sequential server needs no locks or atomics. A future concurrent implementation can keep immutable start metadata shared, give each connection its own decoder and collect runtime counters through synchronized updates. It must define a consistent snapshot boundary between command outcomes and storage changes, then release shared access before formatting or blocking socket I/O. Independently read atomics would not guarantee such a snapshot.
+The worker holds the same mutex while building the INFO payload and recording the command outcome. This puts the snapshot after every preceding completion and before its own. Other workers cannot change key counts, memory statistics or command counters between sections. RESP2 encoding of the owned frame and socket writes follow unlock.
 
 ## Phase 5D strings and database size
 
@@ -92,7 +110,7 @@ A new counter and an empty append to different missing keys increase DBSIZE by t
 
 ### Ownership, atomicity and allocation
 
-The length lookup and append run in the same synchronous handler under one exclusive store borrow. A valid append costs two key lookups. This keeps the size policy in the command layer and reuses the storage implementation. No other command runs between these calls. A future concurrent server must protect both operations together and release database access before socket I/O. The current server processes one connection at a time. There is no durability or retry protection.
+The length lookup and append run in the same synchronous handler under one exclusive store borrow. A valid append costs two key lookups. This keeps the size policy in the command layer and reuses the storage implementation. No other command runs between these calls. The worker holds the server mutex through both operations, including the 16 MiB check. It releases the mutex before encoding the result. There is no durability or retry protection.
 
 For a missing key, the storage entry takes the owned key and suffix vectors. For an existing key, the stored key keeps its allocation. Storage copies suffix bytes into the value vector, reusing spare capacity when available. Growth can allocate a new buffer and move the old payload. Validation never clones the existing bytes. A successful append updates length and actual capacity deltas, observes the completed logical peak and counts one applied write, including empty appends.
 
@@ -147,7 +165,7 @@ Redis's [decrbyCommand](https://github.com/redis/redis/blob/unstable/src/t_strin
 
 ### Atomicity and accounting
 
-The sequential server lends the handler exclusive access through `&mut Store`. The [storage helper](#arithmetic-and-append) uses one map entry for the entire read, validation, checked calculation and replacement. A vacant entry supplies zero without installing a placeholder. No other command can observe a partial update. The owned reply lets the borrow end before encoding and socket I/O. Future concurrent handlers must synchronize that entire operation. Today one blocking client can delay every other client. The store is volatile and has no recovery log. A lost reply may follow a completed increment, so retrying it can apply the change twice.
+While holding the server mutex the worker lends the handler exclusive access through `&mut Store`. The [storage helper](#arithmetic-and-append) uses one map entry for the entire read, validation, checked calculation and replacement. A vacant entry supplies zero without installing a placeholder. No other command can observe a partial update. The owned reply lets the borrow end before encoding and socket I/O. The store is volatile and has no recovery log. A lost reply may follow a completed increment, so retrying it can apply the change twice.
 
 Each success, including an adjustment of zero, installs canonical decimal bytes, updates actual vector capacities and logical lengths, counts one successful write and observes the post-write peak. Storage errors preserve all keys, payloads, retained buffer capacities, logical totals and peak. The map can reserve buckets separately during entry lookup. A command validation error preserves every statistic. The command layer owns no counters.
 
@@ -169,7 +187,7 @@ The [dispatcher](../src/command.rs) still accepts an owned `Frame` and an exclus
 - [MSET](https://redis.io/docs/latest/commands/mset/) consumes at least one key-value pair. The handler moves buffers into a temporary vector of complete pairs. An unpaired final key causes the handler to drop the pending pairs. No map mutation occurs on any validation error. One `Store::mset` applies valid pairs in order. Each pair counts as a successful write, the last value for a repeated key wins, and the peak is sampled after the batch. The reply is `+OK\r\n`.
 - [MGET](https://redis.io/docs/latest/commands/mget/) requires at least one key. `Store::mget` returns one borrowed result per position. The reply preserves duplicates and uses null bulk strings for misses. An empty value is a present zero-length bulk string. Neither successful reads nor response budget errors change any storage statistic.
 
-**Atomicity here means command-level visibility.** The synchronous server cannot interleave another command with MSET. A single exclusive borrow prevents other safe access to the store during that call. Exclusive borrowing alone provides no cross-thread scheduling. Future concurrent execution must serialize the whole write batch and keep a consistent read view through both MGET passes, then release database access before socket I/O. There is no database clone, transaction log, crash recovery or guarantee of rollback after an allocation failure or process termination. A lost reply can follow a successful write.
+**Atomicity here means command-level visibility.** The worker holds the server mutex through validation and the whole MSET batch, or through both MGET passes. Other workers cannot see intermediate pairs or change a value between size calculation and copying. The exclusive store borrow ends before the guard drops. There is no database clone, transaction log, crash recovery or guarantee of rollback after an allocation failure or process termination. A lost reply can follow a successful write.
 
 ### MGET response budget
 
@@ -201,39 +219,7 @@ The demonstration reader uses a buffered socket and a fresh wire and node budget
 
 ## Phase 5A core database commands
 
-By default the executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. The store lives until that invocation returns. Each accepted connection temporarily borrows it as `&mut Store`. A disconnect drops the socket, decoder and buffers. The next connection borrows the same store. Separate invocations own independent databases, and a restart begins empty.
-
-```mermaid
-flowchart TD
-    subgraph Server["One server instance"]
-        S["serve owns one Store"]
-        A["Accept next client"]
-        subgraph Client["Connection-local state"]
-            R["TCP read and 4096-byte buffer"]
-            D["Incremental RESP2 decoder"]
-            C["Validate request, identify command and check arity"]
-            E["Encode one owned response"]
-            W["Write entire reply"]
-            R --> D
-            D -->|Incomplete| R
-            D -->|Complete Frame| C
-            C -->|PING, ECHO or command error| E
-            E --> W
-            W -->|Unconsumed input| D
-            W -->|Need more input| R
-        end
-        S --> A
-        A --> R
-        C -->|Validated database command| T["Store API and incremental accounting"]
-        S -.->|Exclusive borrow| T
-        T -->|Owned reply| E
-        R -->|EOF or read error| X["End connection"]
-        D -->|Protocol error| F["Best-effort error reply"]
-        F --> X
-        W -->|Write failure| X
-        X --> A
-    end
-```
+By default the executable binds to `127.0.0.1:6380`. Each call to `server::serve` creates one `Store` **before** the accept loop. Each worker borrows it as `&mut Store` for a single command while holding the [server mutex](#phase-6a-concurrent-tcp-server). A disconnect drops the socket, decoder, buffers and worker’s share of ownership. Separate server instances own independent databases, and a restart begins empty.
 
 ### Execution and ownership
 
@@ -255,17 +241,17 @@ SET, MSET, APPEND, DEL and integer operations update the [accounting fields](#ph
 
 ### Ordering and failures
 
-A single write containing `SET user Sarthak`, `GET user`, `EXISTS user`, `DEL user`, `GET user` as five RESP2 arrays yields `+OK\r\n$7\r\nSarthak\r\n:1\r\n:1\r\n$-1\r\n`. Each complete command sees all previous successful mutations. The decoder continues with unconsumed bytes after the reply is written. A pipeline has no transaction or rollback semantics.
+With no competing writers, a single write containing `SET user Sarthak`, `GET user`, `EXISTS user`, `DEL user`, `GET user` as five RESP2 arrays yields `+OK\r\n$7\r\nSarthak\r\n:1\r\n:1\r\n$-1\r\n`. Each complete command sees all previous successful mutations. The decoder continues with unconsumed bytes after the reply is written. Workers can execute commands between frames from another pipeline. A pipeline has no transaction or rollback semantics.
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Only one client runs at a time. The server needs no global state or synchronization. Future concurrent handlers can keep their own decoders and limit shared database access to synchronous command execution. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction or enforced dataset memory budget. SET supports only NX and XX options.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction or enforced dataset memory budget. SET supports only NX and XX options.
 
 ### Verification
 
 - `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
 - `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Seven focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence, the conditional-write membership rule, signed arithmetic, invalid operands and binary append histories.
-- `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race.
+- `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race. Since the first client cannot receive an acknowledgement, the observer uses bounded INFO probes and accounts for each probe before checking exact totals.
 - [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
 
 ## Phase 4D storage measurements
@@ -350,7 +336,7 @@ Invalid or out-of-range stored bytes produce `InvalidInteger`. A valid starting 
 
 Each mutating call holds one exclusive `&mut Store` for the entire operation. Other safe callers cannot observe intermediate pairs or interleave a write between a condition and its update. Every returned storage error leaves keys and values unchanged. Errors use fixed messages without client bytes. Internal capacity can change independently of logical state.
 
-A future concurrent server must synchronize access across the complete command, including any additional reads and writes. Exclusive borrowing alone supplies no scheduling or cross-thread synchronization. There is no allocation-failure rollback, crash recovery or durable transaction. Future memory limits should check projected growth, spare capacity and temporary allocation costs before committing an append. The current library has no configurable memory policy.
+The server synchronizes access across the complete command, including any additional reads and writes. Exclusive borrowing alone supplies no scheduling or cross-thread synchronization. There is no allocation-failure rollback, crash recovery or durable transaction. Future memory limits should check projected growth, spare capacity and temporary allocation costs before committing an append. The current library has no configurable memory policy.
 
 ### Cost of extended operations
 
@@ -421,11 +407,11 @@ FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/referen
 ### Connection lifecycle
 
 1. `src/main.rs` prints the version banner. `--version` exits immediately. Otherwise the process binds the listener and prints the address only on success. A bind failure reports the address and OS error.
-2. `server::serve` creates the database and runtime counters and accepts one stream at a time. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
-3. `handle_connection` creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
+2. `server::serve` creates shared state once. For each accepted stream it records the port and connection count, then starts a worker with the stream and a cloned `Arc`. A spawn failure closes that connection. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
+3. Each worker calls `handle_connection`, which creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
 4. Each successful feed advances the borrowed slice by exactly the consumed count. A zero or out-of-range count ends the connection defensively. A partial request stays in the decoder, even across a split CRLF or binary payload.
-5. For each completed frame, `command::execute_with_runtime` returns a reply. The server records the outcome, clears the output vector, encodes the reply and calls `write_all` before feeding any remaining suffix. Pipelined commands therefore receive replies in order with at most one reply pending. A partial second request never delays a complete first reply.
-6. A zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state, then the listener continues.
+5. For each completed frame, `ServerState::execute` invokes `command::execute_with_runtime` and records the outcome under one guard. After releasing it the worker clears the output vector, encodes the owned reply and calls `write_all` before feeding any remaining suffix. Replies stay in order with at most one pending per worker. A partial second request never delays a complete first reply.
+6. A zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state. The listener accepts other clients independently.
 
 ### Commands and failure handling
 
@@ -444,13 +430,13 @@ For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\
 | Complete frame with wrong shape, non-bulk arguments, unknown name or wrong arity | Send one fixed `-ERR` line and continue at the known boundary. No client bytes enter the error text. |
 | Malformed input or decoder limit exceeded | Attempt `-ERR protocol error\r\n` and close. The parser cannot identify a safe restart boundary. |
 | EOF during a frame | Attempt `-ERR truncated request\r\n` and close. |
-| Read, encoding or write failure | End this connection, log the local diagnostic and resume accepting. A disconnected peer may never receive an error response. |
+| Read, encoding or write failure | End this connection and log the diagnostic. The listener continues independently. A disconnected peer may never receive an error response. |
 
 ### Connection-local buffers and limits
 
 The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. A single bulk reply can carry 16 MiB plus 13 framing bytes. The [MGET response budget](#mget-response-budget) applies to complete arrays. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
 
-The database outlives each connection. An idle sender or a client that stops reading can hold up everyone in the OS accept queue. Production sockets have no timeouts.
+The database outlives individual connections. An idle sender or a client that stops reading can occupy a worker indefinitely. The executable sets no socket timeouts or connection limit. Worker stacks, reply buffers and partially decoded requests can accumulate across connections.
 
 ### Verification
 
@@ -589,7 +575,7 @@ Validation adds a traversal but skips scanning bulk payloads. For a frame with N
 | Component | Responsibility |
 | --- | --- |
 | Entry point | Wire together configuration and runtime components as they are introduced. |
-| Server | Bind the TCP listener, manage connection lifecycles, buffer input, and write replies. Introduce Tokio when asynchronous socket I/O and concurrent connections are needed. |
+| Server | Bind the TCP listener, manage connection lifecycles, own the synchronization boundary and perform per-connection network I/O. |
 | Protocol | Decode and encode RESP2 frames. Test framing with raw byte sequences, including partial reads and multiple frames in one buffer. |
 | Commands | Validate names, arity, and argument types. Execute Redis command semantics through the store API and produce transport-independent replies. |
 | Storage | Own keys, typed values, and metadata. Enforce expiration at access time and support bounded background cleanup. Account for memory and apply the configured eviction policy. |
@@ -599,9 +585,7 @@ Validation adds a traversal but skips scanning bulk payloads. For a frame with N
 
 ## Future ownership and concurrency
 
-When Tokio is introduced, each connection task will own its socket and receive buffer. Async reads and writes will allow other tasks to progress while a client waits. The RESP2 decoder can borrow bytes while inspecting a frame. The store already owns the key and value buffers that survive a request.
-
-Preserve one shared store when concurrent clients are introduced. A short, synchronous critical section can make one command's state changes atomic. Release the lock before awaiting socket or disk I/O so a slow connection cannot hold up other clients. Track mutation order when persistence or replication needs it. Consider sharding only if benchmarks identify the shared store as a bottleneck.
+The current thread-per-connection design needs resource limits and a shutdown policy. A future asynchronous transport could retain the same private socket and decoder ownership. Keep command execution synchronous and release shared access before any wait for network or disk I/O. Future persistence or replication will need a defined mutation order. Evaluate contention with measurements before changing the locking strategy.
 
 ## Proposed directory structure
 
@@ -641,6 +625,8 @@ ferrumdb/
 │   └── replication/
 ├── tests/
 │   ├── command_properties.rs
+│   ├── concurrency.rs
+│   ├── redis_concurrency.py
 │   ├── redis_interop.py
 │   ├── resp2_decoder.rs
 │   ├── resp2_incremental.rs
@@ -653,6 +639,12 @@ ferrumdb/
 │   ├── storage_stats.rs
 │   ├── tcp_server.rs
 │   └── test_database_client.py
+├── examples/
+│   ├── concurrent_clients.py
+│   ├── database_client.py
+│   ├── fragmented_array.rs
+│   ├── resp2_client.py
+│   └── storage_stats.rs
 ├── benches/
 │   ├── common/mod.rs
 │   └── storage.rs
@@ -663,6 +655,7 @@ ferrumdb/
 ├── docs/
 │   ├── benchmarks.md
 │   ├── compatibility.md
+│   ├── concurrency.md
 │   └── architecture.md
 ├── .gitignore
 ├── Cargo.lock

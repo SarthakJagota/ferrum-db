@@ -1,0 +1,130 @@
+# How FerrumDB serves concurrent clients
+
+Phase 6A lets multiple TCP connections make progress independently. The database still executes **one command at a time**. This separates a network question, “Which sockets have bytes ready?”, from a consistency question, “Which command can observe or change the database now?”
+
+## Why an idle client used to block everyone
+
+In Phase 5E, `main` bound a loopback `TcpListener` and passed `listener.incoming()` to [`serve`](../src/server.rs). That function created a local `Store` and `Runtime`. It borrowed both mutably into a direct call to `handle_connection`, then waited for that function to return before requesting the next stream.
+
+Suppose A sent PING and received PONG. The handler would block reading A's next request. B could complete the TCP handshake and sit in the operating system's accept queue. Even a complete PING from B could get no reply until A disconnected. A stalled write had the same effect. The [idle client regression](../tests/concurrency.rs) keeps A connected, requires B to receive PONG before its deadline, then asks A to PING again.
+
+## One owner for each socket, several owners for one database
+
+```mermaid
+sequenceDiagram
+    participant L as Listener
+    participant A as Worker A
+    participant S as Shared server state
+    participant B as Worker B
+    L->>A: Move socket A and clone Arc
+    A->>A: Wait for a complete frame
+    L->>B: Move socket B and clone Arc
+    B->>S: Lock and execute SET
+    S-->>B: Owned OK, release guard
+    B->>B: Encode and write OK
+    A->>S: Lock and execute GET
+    S-->>A: Owned bytes, release guard
+    A->>A: Encode and write bytes
+```
+
+| Lifetime | Owner | Contents |
+| --- | --- | --- |
+| Server | Accept loop and workers via `Arc` | One `Store` with its storage statistics, one `Runtime` with start time, port and counters |
+| Accept loop | `serve` | Incoming stream iterator and handles for workers awaiting cleanup |
+| Connection | One worker | `TcpStream`, 4 KiB input array, incremental decoder, partial requests, reusable output vector |
+| Command | Worker holding a guard | Complete input frame, temporary borrows of the store and runtime, then an owned reply |
+
+```rust
+struct ServerState {
+    store: Store,
+    runtime: Runtime,
+}
+
+type SharedState = Arc<Mutex<ServerState>>;
+```
+
+- `Arc::clone(&shared)` makes another strong reference to the same allocation. Only the atomic ownership count changes. There is no database copy. The listener can return to accepting while the worker lives independently. The inner state drops when the last strong owner goes away.
+- `Rc` updates its reference count without cross-thread synchronization. Rust prevents passing it to a new thread. `Send` means ownership can safely move between threads. `Sync` means a shared reference can safely cross a thread boundary. The compiler checks these requirements on what the `move` closure captures.
+- `Arc` alone gives each owner shared access. Two owners cannot both obtain `&mut Store` from shared references. A `Mutex` grants one guard at a time. The guard permits mutable access and releases the lock when it drops. This is resource management through Rust's `Drop` mechanism.
+- One guard covers both the data and the counters. There is no second lock to acquire in the wrong order. The command layer takes ordinary borrows and never reacquires the mutex. Storage and RESP2 remain usable without a network server.
+
+## A request from wire to wire
+
+1. The worker reads into its own array. The decoder consumes the new slice and retains any incomplete frame. Neither step touches the mutex.
+2. For a complete frame, the worker obtains the guard. The dispatcher validates the request, runs the entire command and builds an owned `Frame`. The runtime records success or command error exactly once.
+3. The block ends and the guard drops. The worker clears its output vector, encodes the frame, drops the frame and calls `write_all`. Only then does it process the next frame in the same input slice.
+
+This is the critical section in [`handle_connection`](../src/server.rs).
+
+```rust
+let response = {
+    let mut state = lock_state(shared)?;
+    state.execute(request)
+};
+reply(&mut stream, &mut output, response)?;
+```
+
+A GET hit copies bytes while the stored value is protected. A packet carrying the old value can still be in flight while another client replaces the key. An owned response makes that safe. MGET performs both its budget calculation and copying under the guard. INFO builds its text payload there as part of the command. The separate RESP2 encoder runs after unlock. Large copies and report formatting still contribute to lock time.
+
+The listener reads the stream's local address before taking a brief guard for `accepted`. A worker takes a separate brief guard to record a terminal protocol error. That temporary guard drops at the end of the counter statement, before the error reply. No guard spans a socket call, thread creation, join, logging, sleep or disk access. If a reader stops draining a socket, its worker may block in the operating system without preventing other commands from taking the lock.
+
+## Why lock the whole command?
+
+Imagine two clients incrementing a counter initially equal to 7. Protecting each map lookup and each write separately still allows this schedule.
+
+| Step | Worker A | Worker B | Stored value |
+| --- | --- | --- | --- |
+| 1 | Reads 7 | | 7 |
+| 2 | | Reads 7 | 7 |
+| 3 | Writes 8 and replies 8 | | 8 |
+| 4 | | Writes 8 and replies 8 | 8 |
+
+One increment vanished. With one guard from the lookup through checked arithmetic, replacement and accounting, the next worker reads 8 and writes 9. Either worker can go first. The two results are 8 and 9.
+
+| Commands | What remains indivisible |
+| --- | --- |
+| INCR, DECR, INCRBY, DECRBY | Parse, read, check signed overflow, update and return the new integer |
+| SET with or without NX or XX | Test membership and apply or reject the write |
+| APPEND | Validate the projected length against 16 MiB, extend the value and report its length |
+| MSET, MGET | Apply the full batch or take one consistent multi-key view |
+| GET, STRLEN, EXISTS, DBSIZE, DEL | Finish all lookups or removals, including duplicate-key handling, before the next command |
+| PING, ECHO, INFO and command errors | Build the response and record its outcome, including the snapshot rule for INFO |
+
+**Ordering is per connection.** A worker handles frames in order. It releases the guard for every reply, so another worker can run between a pipelined SET and GET. If B overwrites the key between A's commands, A can see B's value. TCP accept order gives no command ordering across clients. To establish a dependency, wait for the writer's acknowledgement before issuing the dependent read. There is no transaction, fairness guarantee, rollback or retry protection.
+
+## Statistics and failures
+
+Runtime counts accepted streams before spawning, including an accepted socket whose worker fails to start. The dispatcher borrows `&mut self.store` and `&self.runtime` from disjoint fields. Once dispatch returns, the runtime borrow ends and `completed` records the result. INFO therefore observes all preceding command completions and excludes its own. A later INFO includes that first INFO. Storage counters, memory, peak bytes and keyspace belong to the same snapshot. Counters keep their [existing saturating rules](architecture.md#when-counters-advance). No separate atomic counters are needed.
+
+| Event | Action |
+| --- | --- |
+| Clean EOF | End this worker. Drop its socket, buffers, decoder and strong reference. |
+| Truncated EOF or malformed frame | Count one protocol error and attempt one error reply. Discard the remaining input and close this client. |
+| Valid command returning an error | Count a command error, send the reply and continue with that connection. |
+| Read or write error | Retry interrupted reads. A terminal I/O error ends that worker. A completed mutation and its statistics survive a failed reply. Blindly retrying INCR could increment twice. |
+| Worker creation fails | `thread::Builder::spawn` returns an error. Dropping the unstarted closure releases its stream and reference. Log the failure and keep accepting. |
+| Listener fails | Skip interrupted, aborted and reset accepts. Other listener errors propagate to the entry point. |
+
+### Poisoning policy
+
+If a thread unwinds while holding the mutex, an invariant might be broken. On poison, `lock_state` returns an I/O error that requires a restart. It never extracts the inner state or clears the poison flag. Workers end on their next failed acquisition. The listener returns an error on its next attempt to record a connection, and the executable exits with failure. There is no background shutdown signal to wake an idle socket or a blocked accept. A finite input also checks for poison after its remaining workers finish. The unit test deliberately panics in a child holding the guard and verifies that subsequent access fails closed. Restarting loses this in-memory database.
+
+## Worker lifetime and limits
+
+The listener spawns **one OS thread per connection**. It drops finished handles on subsequent accepts with `is_finished` and never joins a running worker during acceptance. Finished handles can remain until another accept or until the iterator ends. For finite input, such as a test server, it joins remaining workers outside the lock. Test clients close their streams and server sockets have deadlines. A fatal listener error returns immediately and drops the handles. Dropping a handle detaches a live thread. The executable exits on such an error.
+
+This local educational server binds to loopback. There is no authentication, connection admission limit, graceful shutdown or production socket timeout. An idle client still consumes a thread and socket. Many clients can exhaust stack space, socket handles, scheduler capacity or memory for requests and replies. Recovering from a failed thread spawn cannot prevent global resource exhaustion. The 16 MiB limit applies per stored string. INFO's dataset figures exclude worker stacks, decoder state and output buffers.
+
+One mutex also serializes unrelated keys, reads and counter updates. Long commands can delay other workers and the listener's connection accounting. Scanning worker handles on each accept costs time proportional to the retained handles. Future work can bound connections, define idle timeouts and shutdown, and measure contention before considering other execution models. Any later design must preserve multi-key atomicity and coherent statistics.
+
+## Reproduce the checks
+
+```sh
+cargo test --test concurrency -- --nocapture
+cargo test --test concurrency -- --test-threads=1 --nocapture
+cargo test --lib server::tests::poisoned_state_refuses_further_access
+```
+
+The test harness binds ephemeral loopback ports, uses bounded channels and socket deadlines, and waits for explicit replies. Serialized test execution runs one test at a time. Workers inside that test still run concurrently. The slow-reader test pauses after the header of a 16 MiB payload, lets a second connection change the key and verifies the original payload. The test makes no assumption about the kernel's send buffer capacity.
+
+For an interactive run, see the [standard-library demonstration](../README.md#try-the-server) and [optional redis-py checks](../README.md#independent-client-verification). These workloads test correctness. The [storage benchmark](benchmarks.md) measures a different path.
