@@ -1,0 +1,433 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1620">
+<svg x="0" y="0" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · PING</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · PING</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · no payload</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">31,611</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">63,222</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">94,833</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.00000000000003" font-size="13" text-anchor="end">1.2644e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5806e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 366.55 L190.60 364.06" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 366.55 L195.60 366.55" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 364.06 L195.60 364.06" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="365.55" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 37,511</title></circle>
+<path d="M357.80 216.44 L357.80 193.69" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 216.44 L362.80 216.44" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 193.69 L362.80 193.69" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="212.87" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2369e+05</title></circle>
+<path d="M525.00 166.32 L525.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 166.32 L530.00 166.32" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 152.00 L530.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="161.96" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.5243e+05</title></circle>
+<path d="M692.20 169.29 L692.20 159.01" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 169.29 L697.20 169.29" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 159.01 L697.20 159.01" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="163.63" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.5149e+05</title></circle>
+<path d="M859.40 192.14 L859.40 166.07" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 192.14 L864.40 192.14" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 166.07 L864.40 166.07" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="174.21" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4552e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 381.15 L208.60 380.03" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 381.15 L213.60 381.15" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 380.03 L213.60 380.03" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="380.23" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 29,226</title></circle>
+<path d="M375.80 261.14 L375.80 258.91" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 261.14 L380.80 261.14" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 258.91 L380.80 258.91" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="258.96" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 97,680</title></circle>
+<path d="M543.00 250.70 L543.00 243.30" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 250.70 L548.00 250.70" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 243.30 L548.00 243.30" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="245.49" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 1.0528e+05</title></circle>
+<path d="M710.20 255.12 L710.20 249.76" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 255.12 L715.20 255.12" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 249.76 L715.20 249.76" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="250.43" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 1.0249e+05</title></circle>
+<path d="M877.40 257.55 L877.40 245.98" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 257.55 L882.40 257.55" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 245.98 L882.40 245.98" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="254.71" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 1.0008e+05</title></circle>
+</g></svg>
+
+<svg x="1000" y="0" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · GET</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · GET</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · 10,000 keys × 64 B</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">30,892</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">61,784</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">92,676</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.0" font-size="13" text-anchor="end">1.2357e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5446e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 366.94 L190.60 363.22" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 366.94 L195.60 366.94" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 363.22 L195.60 363.22" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="363.83" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 37,608</title></circle>
+<path d="M357.80 214.26 L357.80 196.89" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 214.26 L362.80 214.26" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 196.89 L362.80 196.89" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="212.25" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2122e+05</title></circle>
+<path d="M525.00 166.02 L525.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 166.02 L530.00 166.02" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 152.00 L530.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="165.02" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.4728e+05</title></circle>
+<path d="M692.20 169.99 L692.20 157.55" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 169.99 L697.20 169.99" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 157.55 L697.20 157.55" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="160.67" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.4968e+05</title></circle>
+<path d="M859.40 193.34 L859.40 161.83" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 193.34 L864.40 193.34" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 161.83 L864.40 161.83" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="169.22" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4496e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 382.25 L208.60 380.28" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 382.25 L213.60 382.25" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 380.28 L213.60 380.28" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="381.25" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 27,996</title></circle>
+<path d="M375.80 269.93 L375.80 248.23" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 269.93 L380.80 269.93" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 248.23 L380.80 248.23" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="260.87" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 94,400</title></circle>
+<path d="M543.00 251.79 L543.00 242.90" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 251.79 L548.00 251.79" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 242.90 L548.00 242.90" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="245.61" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 1.0282e+05</title></circle>
+<path d="M710.20 265.91 L710.20 249.27" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 265.91 L715.20 265.91" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 249.27 L715.20 249.27" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="254.17" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 98,098</title></circle>
+<path d="M877.40 263.34 L877.40 247.38" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 263.34 L882.40 263.34" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 247.38 L882.40 247.38" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="250.85" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 99,932</title></circle>
+</g></svg>
+
+<svg x="0" y="540" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · SET</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · SET</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · 10,000 keys × 64 B</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">30,283</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">60,566</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">90,849</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.0" font-size="13" text-anchor="end">1.2113e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5142e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 366.82 L190.60 360.57" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 366.82 L195.60 366.82" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 360.57 L195.60 360.57" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="361.19" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 38,291</title></circle>
+<path d="M357.80 215.95 L357.80 193.48" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 215.95 L362.80 215.95" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 193.48 L362.80 193.48" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="208.00" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2113e+05</title></circle>
+<path d="M525.00 163.84 L525.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 163.84 L530.00 163.84" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 152.00 L530.00 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="159.26" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.4749e+05</title></circle>
+<path d="M692.20 180.52 L692.20 156.28" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 180.52 L697.20 180.52" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 156.28 L697.20 156.28" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="169.39" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.4201e+05</title></circle>
+<path d="M859.40 187.65 L859.40 159.31" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 187.65 L864.40 187.65" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 159.31 L864.40 159.31" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="166.55" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4355e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 382.70 L208.60 380.12" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 382.70 L213.60 382.70" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 380.12 L213.60 380.12" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="380.16" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 28,032</title></circle>
+<path d="M375.80 261.38 L375.80 247.50" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 261.38 L380.80 261.38" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 247.50 L380.80 247.50" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="259.52" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 93,271</title></circle>
+<path d="M543.00 249.78 L543.00 240.36" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 249.78 L548.00 249.78" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 240.36 L548.00 240.36" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="240.53" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 1.0354e+05</title></circle>
+<path d="M710.20 259.29 L710.20 238.51" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 259.29 L715.20 259.29" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 238.51 L715.20 238.51" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="257.96" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 94,114</title></circle>
+<path d="M877.40 269.48 L877.40 254.21" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 269.48 L882.40 269.48" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 254.21 L882.40 254.21" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="257.15" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 94,553</title></circle>
+</g></svg>
+
+<svg x="1000" y="540" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · Shared INCR</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · Shared INCR</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · one key</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">30,492</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">60,984</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">91,476</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.00000000000003" font-size="13" text-anchor="end">1.2197e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5246e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 362.04 L190.60 359.42" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 362.04 L195.60 362.04" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 359.42 L195.60 359.42" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="360.69" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 38,828</title></circle>
+<path d="M357.80 208.72 L357.80 188.90" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 208.72 L362.80 208.72" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 188.90 L362.80 188.90" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="207.64" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2217e+05</title></circle>
+<path d="M525.00 162.57 L525.00 158.36" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 162.57 L530.00 162.57" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 158.36 L530.00 158.36" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="158.88" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.4871e+05</title></circle>
+<path d="M692.20 177.12 L692.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 177.12 L697.20 177.12" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 152.00 L697.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="158.82" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.4875e+05</title></circle>
+<path d="M859.40 183.32 L859.40 163.13" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 183.32 L864.40 183.32" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 163.13 L864.40 163.13" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="165.98" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4485e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 381.75 L208.60 378.89" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 381.75 L213.60 381.75" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 378.89 L213.60 378.89" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="379.63" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 28,517</title></circle>
+<path d="M375.80 258.01 L375.80 242.72" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 258.01 L380.80 258.01" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 242.72 L380.80 242.72" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="254.27" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 96,775</title></circle>
+<path d="M543.00 256.01 L543.00 244.02" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 256.01 L548.00 256.01" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 244.02 L548.00 244.02" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="246.79" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 1.0085e+05</title></circle>
+<path d="M710.20 290.01 L710.20 237.06" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 290.01 L715.20 290.01" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 237.06 L715.20 237.06" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="255.89" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 95,891</title></circle>
+<path d="M877.40 288.74 L877.40 249.68" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 288.74 L882.40 288.74" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 249.68 L882.40 249.68" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="258.22" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 94,625</title></circle>
+</g></svg>
+
+<svg x="0" y="1080" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · Independent INCR</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · Independent INCR</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · one key per worker</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">30,612</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">61,224</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">91,835</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.0" font-size="13" text-anchor="end">1.2245e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5306e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 362.24 L190.60 360.64" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 362.24 L195.60 362.24" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 360.64 L195.60 360.64" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="361.36" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 38,616</title></circle>
+<path d="M357.80 209.70 L357.80 192.58" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 209.70 L362.80 209.70" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 192.58 L362.80 192.58" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="206.33" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2336e+05</title></circle>
+<path d="M525.00 159.60 L525.00 155.60" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 159.60 L530.00 159.60" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 155.60 L530.00 155.60" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="159.37" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.4903e+05</title></circle>
+<path d="M692.20 189.34 L692.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 189.34 L697.20 189.34" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 152.00 L697.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="167.83" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.4441e+05</title></circle>
+<path d="M859.40 190.24 L859.40 165.27" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 190.24 L864.40 190.24" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 165.27 L864.40 165.27" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="167.86" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4439e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 382.52 L208.60 378.23" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 382.52 L213.60 382.52" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 378.23 L213.60 378.23" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="381.72" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 27,484</title></circle>
+<path d="M375.80 269.41 L375.80 247.05" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 269.41 L380.80 269.41" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 247.05 L380.80 247.05" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="261.94" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 92,963</title></circle>
+<path d="M543.00 267.60 L543.00 242.12" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 267.60 L548.00 267.60" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 242.12 L548.00 242.12" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="255.68" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 96,381</title></circle>
+<path d="M710.20 284.60 L710.20 244.66" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 284.60 L715.20 284.60" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 244.66 L715.20 244.66" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="248.72" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 1.0019e+05</title></circle>
+<path d="M877.40 285.34 L877.40 253.06" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 285.34 L882.40 285.34" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 253.06 L882.40 253.06" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="269.11" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 89,044</title></circle>
+</g></svg>
+
+<svg x="1000" y="1080" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Throughput · 90% GET / 10% SET</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Throughput · 90% GET / 10% SET</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Depth 1 · loopback · 10,000 keys × 64 B</text>
+<text x="119" y="131" font-size="14" text-anchor="start">commands/s</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">0</text>
+<path d="M116.00 376.00 L952.00 376.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="381.0" font-size="13" text-anchor="end">30,423</text>
+<path d="M116.00 320.00 L952.00 320.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="325.0" font-size="13" text-anchor="end">60,846</text>
+<path d="M116.00 264.00 L952.00 264.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="269.0" font-size="13" text-anchor="end">91,268</text>
+<path d="M116.00 208.00 L952.00 208.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="213.00000000000003" font-size="13" text-anchor="end">1.2169e+05</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1.5211e+05</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">16</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">64</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Concurrent clients</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Mutex</text>
+<path d="M190.60 380.73 L190.60 361.32" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 380.73 L195.60 380.73" stroke="#0066bd" stroke-width="2"/>
+<path d="M185.60 361.32 L195.60 361.32" stroke="#0066bd" stroke-width="2"/>
+<circle cx="190.60" cy="364.91" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 1 · 36,445</title></circle>
+<path d="M357.80 212.26 L357.80 209.69" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 212.26 L362.80 212.26" stroke="#0066bd" stroke-width="2"/>
+<path d="M352.80 209.69 L362.80 209.69" stroke="#0066bd" stroke-width="2"/>
+<circle cx="357.80" cy="210.84" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 8 · 1.2015e+05</title></circle>
+<path d="M525.00 165.01 L525.00 153.80" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 165.01 L530.00 165.01" stroke="#0066bd" stroke-width="2"/>
+<path d="M520.00 153.80 L530.00 153.80" stroke="#0066bd" stroke-width="2"/>
+<circle cx="525.00" cy="157.05" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 16 · 1.4937e+05</title></circle>
+<path d="M692.20 197.56 L692.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 197.56 L697.20 197.56" stroke="#0066bd" stroke-width="2"/>
+<path d="M687.20 152.00 L697.20 152.00" stroke="#0066bd" stroke-width="2"/>
+<circle cx="692.20" cy="161.05" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 32 · 1.472e+05</title></circle>
+<path d="M859.40 183.13 L859.40 164.80" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 183.13 L864.40 183.13" stroke="#0066bd" stroke-width="2"/>
+<path d="M854.40 164.80 L864.40 164.80" stroke="#0066bd" stroke-width="2"/>
+<circle cx="859.40" cy="169.28" r="4.6" fill="#0066bd" opacity="1"><title>Mutex · 64 · 1.4272e+05</title></circle>
+<path d="M326.00 96.00 L344.00 96.00" stroke="#bd4904" stroke-width="5"/>
+<text x="352" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M208.60 382.94 L208.60 382.03" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 382.94 L213.60 382.94" stroke="#bd4904" stroke-width="2"/>
+<path d="M203.60 382.03 L213.60 382.03" stroke="#bd4904" stroke-width="2"/>
+<circle cx="208.60" cy="382.35" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 1 · 26,972</title></circle>
+<path d="M375.80 262.68 L375.80 256.05" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 262.68 L380.80 262.68" stroke="#bd4904" stroke-width="2"/>
+<path d="M370.80 256.05 L380.80 256.05" stroke="#bd4904" stroke-width="2"/>
+<circle cx="375.80" cy="258.36" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 8 · 94,332</title></circle>
+<path d="M543.00 257.48 L543.00 247.50" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 257.48 L548.00 257.48" stroke="#bd4904" stroke-width="2"/>
+<path d="M538.00 247.50 L548.00 247.50" stroke="#bd4904" stroke-width="2"/>
+<circle cx="543.00" cy="248.31" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 16 · 99,793</title></circle>
+<path d="M710.20 279.48 L710.20 243.14" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 279.48 L715.20 279.48" stroke="#bd4904" stroke-width="2"/>
+<path d="M705.20 243.14 L715.20 243.14" stroke="#bd4904" stroke-width="2"/>
+<circle cx="710.20" cy="256.36" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 32 · 95,418</title></circle>
+<path d="M877.40 264.03 L877.40 247.94" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 264.03 L882.40 264.03" stroke="#bd4904" stroke-width="2"/>
+<path d="M872.40 247.94 L882.40 247.94" stroke="#bd4904" stroke-width="2"/>
+<circle cx="877.40" cy="252.52" r="4.6" fill="#bd4904" opacity="1"><title>Dedicated · 64 · 97,507</title></circle>
+</g></svg>
+</svg>

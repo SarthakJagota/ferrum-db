@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1080">
+<svg x="0" y="0" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Observable mean residence · GET · 32 clients</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Observable mean residence · GET · 32 clients</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Instrumented · depth 1 · 10,000 keys × 64 B for GET · one counter for INCR</text>
+<text x="119" y="131" font-size="14" text-anchor="start">µs · log scale</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">10</text>
+<path d="M116.00 292.00 L952.00 292.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="297.0" font-size="13" text-anchor="end">100</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1,000</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">128</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">1024</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Inbox capacity (messages)</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M199.60 421.72 L199.60 418.31" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 421.72 L204.60 421.72" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 418.31 L204.60 418.31" stroke="#0066bd" stroke-width="2"/>
+<circle cx="199.60" cy="419.89" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1 · 12.204</title></circle>
+<path d="M366.80 291.57 L366.80 287.57" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 291.57 L371.80 291.57" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 287.57 L371.80 287.57" stroke="#0066bd" stroke-width="2"/>
+<circle cx="366.80" cy="288.52" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 8 · 105.88</title></circle>
+<path d="M534.00 238.32 L534.00 231.53" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 238.32 L539.00 238.32" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 231.53 L539.00 231.53" stroke="#0066bd" stroke-width="2"/>
+<circle cx="534.00" cy="237.18" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 32 · 246.35</title></circle>
+<path d="M701.20 241.58 L701.20 239.53" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 241.58 L706.20 241.58" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 239.53 L706.20 239.53" stroke="#0066bd" stroke-width="2"/>
+<circle cx="701.20" cy="241.58" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 128 · 229.18</title></circle>
+<path d="M868.40 242.31 L868.40 228.36" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 242.31 L873.40 242.31" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 228.36 L873.40 228.36" stroke="#0066bd" stroke-width="2"/>
+<circle cx="868.40" cy="238.38" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1024 · 241.54</title></circle>
+</g></svg>
+
+<svg x="1000" y="0" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Observable mean residence · GET · 64 clients</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Observable mean residence · GET · 64 clients</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Instrumented · depth 1 · 10,000 keys × 64 B for GET · one counter for INCR</text>
+<text x="119" y="131" font-size="14" text-anchor="start">µs · log scale</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">10</text>
+<path d="M116.00 292.00 L952.00 292.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="297.0" font-size="13" text-anchor="end">100</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1,000</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">128</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">1024</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Inbox capacity (messages)</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M199.60 420.61 L199.60 416.73" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 420.61 L204.60 420.61" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 416.73 L204.60 416.73" stroke="#0066bd" stroke-width="2"/>
+<circle cx="199.60" cy="417.02" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1 · 12.794</title></circle>
+<path d="M366.80 291.03 L366.80 288.10" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 291.03 L371.80 291.03" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 288.10 L371.80 288.10" stroke="#0066bd" stroke-width="2"/>
+<circle cx="366.80" cy="290.22" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 8 · 102.97</title></circle>
+<path d="M534.00 207.48 L534.00 202.38" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 207.48 L539.00 207.48" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 202.38 L539.00 202.38" stroke="#0066bd" stroke-width="2"/>
+<circle cx="534.00" cy="203.23" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 32 · 430.58</title></circle>
+<path d="M701.20 186.00 L701.20 173.43" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 186.00 L706.20 186.00" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 173.43 L706.20 173.43" stroke="#0066bd" stroke-width="2"/>
+<circle cx="701.20" cy="185.32" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 128 · 578.1</title></circle>
+<path d="M868.40 187.36 L868.40 185.11" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 187.36 L873.40 187.36" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 185.11 L873.40 185.11" stroke="#0066bd" stroke-width="2"/>
+<circle cx="868.40" cy="186.60" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1024 · 566.01</title></circle>
+</g></svg>
+
+<svg x="0" y="540" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Observable mean residence · Shared INCR · 32 clients</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Observable mean residence · Shared INCR · 32 clients</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Instrumented · depth 1 · 10,000 keys × 64 B for GET · one counter for INCR</text>
+<text x="119" y="131" font-size="14" text-anchor="start">µs · log scale</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">10</text>
+<path d="M116.00 292.00 L952.00 292.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="297.0" font-size="13" text-anchor="end">100</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1,000</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">128</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">1024</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Inbox capacity (messages)</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M199.60 420.38 L199.60 416.34" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 420.38 L204.60 420.38" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 416.34 L204.60 416.34" stroke="#0066bd" stroke-width="2"/>
+<circle cx="199.60" cy="419.20" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1 · 12.344</title></circle>
+<path d="M366.80 291.69 L366.80 290.47" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 291.69 L371.80 291.69" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 290.47 L371.80 290.47" stroke="#0066bd" stroke-width="2"/>
+<circle cx="366.80" cy="291.54" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 8 · 100.76</title></circle>
+<path d="M534.00 239.55 L534.00 235.45" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 239.55 L539.00 239.55" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 235.45 L539.00 235.45" stroke="#0066bd" stroke-width="2"/>
+<circle cx="534.00" cy="237.88" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 32 · 243.55</title></circle>
+<path d="M701.20 241.31 L701.20 229.29" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 241.31 L706.20 241.31" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 229.29 L706.20 229.29" stroke="#0066bd" stroke-width="2"/>
+<circle cx="701.20" cy="240.55" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 128 · 233.07</title></circle>
+<path d="M868.40 242.94 L868.40 234.91" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 242.94 L873.40 242.94" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 234.91 L873.40 234.91" stroke="#0066bd" stroke-width="2"/>
+<circle cx="868.40" cy="238.84" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1024 · 239.71</title></circle>
+</g></svg>
+
+<svg x="1000" y="540" width="1000" height="540" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img">
+<title>Observable mean residence · Shared INCR · 64 clients</title>
+<rect width="1000" height="540" fill="white"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="30" y="37" font-size="24" text-anchor="start">Observable mean residence · Shared INCR · 64 clients</text>
+<text x="30" y="65" font-size="15" text-anchor="start">Instrumented · depth 1 · 10,000 keys × 64 B for GET · one counter for INCR</text>
+<text x="119" y="131" font-size="14" text-anchor="start">µs · log scale</text>
+<path d="M116.00 432.00 L952.00 432.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="437.0" font-size="13" text-anchor="end">10</text>
+<path d="M116.00 292.00 L952.00 292.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="297.0" font-size="13" text-anchor="end">100</text>
+<path d="M116.00 152.00 L952.00 152.00" stroke="#dce4ef" stroke-width="1"/>
+<text x="103" y="157.0" font-size="13" text-anchor="end">1,000</text>
+<text x="199.6" y="459" font-size="14" text-anchor="middle">1</text>
+<text x="366.8" y="459" font-size="14" text-anchor="middle">8</text>
+<text x="534.0" y="459" font-size="14" text-anchor="middle">32</text>
+<text x="701.2" y="459" font-size="14" text-anchor="middle">128</text>
+<text x="868.4" y="459" font-size="14" text-anchor="middle">1024</text>
+<text x="534" y="488" font-size="15" text-anchor="middle">Inbox capacity (messages)</text>
+<text x="534" y="515" font-size="13" text-anchor="middle">Dots show run medians. Whiskers span all repetitions.</text>
+<path d="M115.00 96.00 L133.00 96.00" stroke="#0066bd" stroke-width="5"/>
+<text x="141" y="101" font-size="14" text-anchor="start">Dedicated</text>
+<path d="M199.60 419.80 L199.60 412.75" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 419.80 L204.60 419.80" stroke="#0066bd" stroke-width="2"/>
+<path d="M194.60 412.75 L204.60 412.75" stroke="#0066bd" stroke-width="2"/>
+<circle cx="199.60" cy="416.37" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1 · 12.931</title></circle>
+<path d="M366.80 290.04 L366.80 287.83" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 290.04 L371.80 290.04" stroke="#0066bd" stroke-width="2"/>
+<path d="M361.80 287.83 L371.80 287.83" stroke="#0066bd" stroke-width="2"/>
+<circle cx="366.80" cy="289.90" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 8 · 103.51</title></circle>
+<path d="M534.00 205.40 L534.00 204.72" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 205.40 L539.00 205.40" stroke="#0066bd" stroke-width="2"/>
+<path d="M529.00 204.72 L539.00 204.72" stroke="#0066bd" stroke-width="2"/>
+<circle cx="534.00" cy="205.07" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 32 · 417.73</title></circle>
+<path d="M701.20 188.31 L701.20 183.06" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 188.31 L706.20 188.31" stroke="#0066bd" stroke-width="2"/>
+<path d="M696.20 183.06 L706.20 183.06" stroke="#0066bd" stroke-width="2"/>
+<circle cx="701.20" cy="185.33" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 128 · 577.98</title></circle>
+<path d="M868.40 189.02 L868.40 182.74" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 189.02 L873.40 189.02" stroke="#0066bd" stroke-width="2"/>
+<path d="M863.40 182.74 L873.40 182.74" stroke="#0066bd" stroke-width="2"/>
+<circle cx="868.40" cy="185.78" r="4.6" fill="#0066bd" opacity="1"><title>Dedicated · 1024 · 573.76</title></circle>
+</g></svg>
+</svg>
