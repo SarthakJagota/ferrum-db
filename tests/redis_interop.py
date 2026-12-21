@@ -76,8 +76,8 @@ def verify(port, version):
     key, empty, number, missing = (prefix + k for k in (b"\0\xff", b"e", b"n", b"x"))
     binary = b"\0\xff\r\n"
     unicode_value = "é🦀"
-    # The server serves a single connection at a time. Each context owns and
-    # closes a one-connection pool before the next client starts.
+    # Open one connection at a time here to isolate reconnect and setup counters.
+    # redis_concurrency.py checks simultaneous clients against a separate server.
     with redis.Redis(**options, driver_info=None) as client:
         initial = client.info()
         check("No implicit setup commands", initial["total_commands_processed"], 0)
