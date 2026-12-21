@@ -8,6 +8,9 @@ use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
 
+#[cfg(feature = "lock-metrics")]
+mod metrics;
+
 struct ServerState {
     store: Store,
     runtime: Runtime,
@@ -94,6 +97,8 @@ pub fn serve(incoming: impl Iterator<Item = io::Result<TcpStream>>) -> io::Resul
 }
 
 fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<()> {
+    #[cfg(feature = "lock-metrics")]
+    let mut timings = metrics::Timings::new(stream.peer_addr()?.port());
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut output = Vec::new();
@@ -139,10 +144,25 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedState) -> io::Result<
             if let Some(request) = request {
                 // Lock only for one complete command. The returned frame owns
                 // its payload, so encoding and backpressure never hold the lock.
+                #[cfg(feature = "lock-metrics")]
+                let requested = std::time::Instant::now();
+                #[cfg(feature = "lock-metrics")]
+                let (acquired, releasing);
                 let response = {
                     let mut state = lock_state(shared)?;
-                    state.execute(request)
+                    #[cfg(feature = "lock-metrics")]
+                    {
+                        acquired = std::time::Instant::now();
+                    }
+                    let response = state.execute(request);
+                    #[cfg(feature = "lock-metrics")]
+                    {
+                        releasing = std::time::Instant::now();
+                    }
+                    response
                 };
+                #[cfg(feature = "lock-metrics")]
+                timings.record(acquired - requested, releasing - acquired);
                 reply(&mut stream, &mut output, response)?;
             }
         }

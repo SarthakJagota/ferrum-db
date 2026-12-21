@@ -3,11 +3,18 @@ name = "ferrumdb"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+lock-metrics = []
+
 [dependencies]
 
 [dev-dependencies]
 criterion = { version = "=0.7.0", default-features = false, features = ["cargo_bench_support", "html_reports", "plotters"] }
 proptest = { version = "=1.10.0", default-features = false, features = ["std"] }
+
+[[example]]
+name = "network_benchmark"
+test = true
 
 [[bench]]
 name = "storage"
