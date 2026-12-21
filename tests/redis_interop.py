@@ -4,6 +4,7 @@ import os
 import queue
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -12,7 +13,7 @@ import redis
 
 
 @contextmanager
-def local_server(engine="mutex"):
+def local_server(engine="mutex", *options):
     """Use a private server and let the OS select its loopback port."""
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
@@ -20,7 +21,7 @@ def local_server(engine="mutex"):
     if not binary.is_file():
         raise RuntimeError("Build FerrumDB first with cargo build --release")
     process = subprocess.Popen(
-        [str(binary), "--port", "0", "--engine", engine], stdout=subprocess.PIPE, text=True,
+        [str(binary), "--port", "0", "--engine", engine, *options], stdout=subprocess.PIPE, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     lines = queue.Queue()
@@ -83,6 +84,9 @@ def verify(port, version):
         check("No implicit setup commands", initial["total_commands_processed"], 0)
         check("INFO version", initial["ferrumdb_version"], version)
         check("INFO port", initial["tcp_port"], port)
+        check("Default client limit", initial["maxclients"], 128)
+        check("Connected clients", client.info("cLiEnTs")["connected_clients"], 1)
+        check("Peak clients", client.info("server", "clients")["ferrumdb_peak_clients"], 1)
         check("Empty INFO KEYSPACE", client.info("keyspace"), {})
         check("PING", client.ping(), True)
         check("ECHO", client.echo(binary), binary)
@@ -148,8 +152,27 @@ def verify(port, version):
         check("PING after unsupported commands", client.ping(), True)
 
 
+def verify_idle(port):
+    options = dict(host="127.0.0.1", port=port, protocol=2, driver_info=None,
+                   max_connections=1, socket_timeout=5, socket_connect_timeout=5)
+    with redis.Redis(**options) as idle, redis.Redis(**options) as observer:
+        check("Pre-idle SET", idle.set("idle-check", b"alive"), True)
+        check("Two live pools", observer.info("clients")["connected_clients"], 2)
+        deadline = time.monotonic()+6
+        while observer.info("clients")["ferrumdb_idle_disconnects"] == 0:
+            if time.monotonic() >= deadline:
+                raise AssertionError("idle client was not disconnected")
+            time.sleep(.1)
+        check("Only observer remains", observer.info("clients")["connected_clients"], 1)
+        check("Same pool reconnects after idle expiration", idle.get("idle-check"), b"alive")
+        check("Reconnected clients", observer.info("clients")["connected_clients"], 2)
+        check("Admitted including reconnect", observer.info("clients")["ferrumdb_admitted_connections"], 3)
+
+
 if __name__ == "__main__":
     for selected in ("mutex", "dedicated"):
         with local_server(selected) as (tcp_port, package_version):
             verify(tcp_port, package_version)
+        with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
+            verify_idle(tcp_port)
     print("All 16 FerrumDB commands verified on both engines. Isolated servers stopped.")

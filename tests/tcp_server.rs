@@ -1085,7 +1085,10 @@ fn info_bulk_boundaries_and_memory_follow_binary_mutations() {
             client.write_all(&request(&parts)).unwrap();
             let all = read_info(&mut client);
             let headings: Vec<_> = all.lines().filter(|l| l.starts_with('#')).collect();
-            assert_eq!(headings, ["# Server", "# Memory", "# Stats", "# Keyspace"]);
+            assert_eq!(
+                headings,
+                ["# Server", "# Clients", "# Memory", "# Stats", "# Keyspace"]
+            );
             assert_eq!(metric(&all, "ferrumdb_dataset_bytes"), 6);
             assert_eq!(metric(&all, "ferrumdb_successful_mutations"), 1);
             assert!(all.ends_with("db0:keys=1,expires=0,avg_ttl=0\r\n"));
