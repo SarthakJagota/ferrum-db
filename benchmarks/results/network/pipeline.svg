@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 530" role="img">
+<title>Throughput by pipeline depth</title>
+<rect width="960" height="530" fill="#fff"/>
+<g font-family="Segoe UI, sans-serif" fill="#152d42">
+<text x="32" y="37" font-size="24" text-anchor="start" font-weight="bold">Throughput by pipeline depth</text>
+<text x="32" y="65" font-size="15" text-anchor="start" >8 clients · 10,000 keys × 64 B for GET and SET · one INCR key · loopback</text>
+<text x="108" y="132" font-size="14" text-anchor="start" font-weight="bold">Commands/s</text>
+<path d="M108.0 438.0 L920.0 438.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="443" font-size="14" text-anchor="end" >0</text>
+<path d="M108.0 380.0 L920.0 380.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="385" font-size="14" text-anchor="end" >60,000</text>
+<path d="M108.0 322.0 L920.0 322.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="327" font-size="14" text-anchor="end" >120,000</text>
+<path d="M108.0 264.0 L920.0 264.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="269" font-size="14" text-anchor="end" >180,000</text>
+<path d="M108.0 206.0 L920.0 206.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="211" font-size="14" text-anchor="end" >240,000</text>
+<path d="M108.0 148.0 L920.0 148.0" stroke="#dbe4ed" stroke-width="1"/>
+<text x="96" y="153" font-size="14" text-anchor="end" >300,000</text>
+<text x="209.5" y="464" font-size="14" text-anchor="middle" >1</text>
+<text x="412.5" y="464" font-size="14" text-anchor="middle" >4</text>
+<text x="615.5" y="464" font-size="14" text-anchor="middle" >16</text>
+<text x="818.5" y="464" font-size="14" text-anchor="middle" >64</text>
+<text x="514" y="491" font-size="15" text-anchor="middle" font-weight="bold">Commands per batch</text>
+<text x="514" y="518" font-size="13" text-anchor="middle" >Dots show run medians. Whiskers span the lowest and highest run.</text>
+<path d="M110.0 96.0 L130.0 96.0" stroke="#0066bd" stroke-width="5"/>
+<text x="138" y="101" font-size="15" text-anchor="start" >GET</text>
+<path d="M194.5 318.4 L194.5 307.6" stroke="#0066bd" stroke-width="2"/>
+<path d="M189.5 318.4 L199.5 318.4" stroke="#0066bd" stroke-width="2"/>
+<path d="M189.5 307.6 L199.5 307.6" stroke="#0066bd" stroke-width="2"/>
+<circle cx="194.5" cy="310.1" r="4.6" fill="#0066bd"><title>get · 1 · 132,294.109</title></circle>
+<path d="M397.5 245.1 L397.5 229.5" stroke="#0066bd" stroke-width="2"/>
+<path d="M392.5 245.1 L402.5 245.1" stroke="#0066bd" stroke-width="2"/>
+<path d="M392.5 229.5 L402.5 229.5" stroke="#0066bd" stroke-width="2"/>
+<circle cx="397.5" cy="241.7" r="4.6" fill="#0066bd"><title>get · 4 · 203,041.758</title></circle>
+<path d="M600.5 239.6 L600.5 209.6" stroke="#0066bd" stroke-width="2"/>
+<path d="M595.5 239.6 L605.5 239.6" stroke="#0066bd" stroke-width="2"/>
+<path d="M595.5 209.6 L605.5 209.6" stroke="#0066bd" stroke-width="2"/>
+<circle cx="600.5" cy="237.7" r="4.6" fill="#0066bd"><title>get · 16 · 207,235.897</title></circle>
+<path d="M803.5 180.7 L803.5 176.5" stroke="#0066bd" stroke-width="2"/>
+<path d="M798.5 180.7 L808.5 180.7" stroke="#0066bd" stroke-width="2"/>
+<path d="M798.5 176.5 L808.5 176.5" stroke="#0066bd" stroke-width="2"/>
+<circle cx="803.5" cy="179.8" r="4.6" fill="#0066bd"><title>get · 64 · 267,137.886</title></circle>
+<path d="M310.0 96.0 L330.0 96.0" stroke="#bd4904" stroke-width="5"/>
+<text x="338" y="101" font-size="15" text-anchor="start" >SET</text>
+<path d="M209.5 311.2 L209.5 306.5" stroke="#bd4904" stroke-width="2"/>
+<path d="M204.5 311.2 L214.5 311.2" stroke="#bd4904" stroke-width="2"/>
+<path d="M204.5 306.5 L214.5 306.5" stroke="#bd4904" stroke-width="2"/>
+<circle cx="209.5" cy="308.6" r="4.6" fill="#bd4904"><title>set · 1 · 133,843.888</title></circle>
+<path d="M412.5 250.7 L412.5 219.4" stroke="#bd4904" stroke-width="2"/>
+<path d="M407.5 250.7 L417.5 250.7" stroke="#bd4904" stroke-width="2"/>
+<path d="M407.5 219.4 L417.5 219.4" stroke="#bd4904" stroke-width="2"/>
+<circle cx="412.5" cy="227.7" r="4.6" fill="#bd4904"><title>set · 4 · 217,501.677</title></circle>
+<path d="M615.5 242.5 L615.5 176.4" stroke="#bd4904" stroke-width="2"/>
+<path d="M610.5 242.5 L620.5 242.5" stroke="#bd4904" stroke-width="2"/>
+<path d="M610.5 176.4 L620.5 176.4" stroke="#bd4904" stroke-width="2"/>
+<circle cx="615.5" cy="191.6" r="4.6" fill="#bd4904"><title>set · 16 · 254,871.526</title></circle>
+<path d="M818.5 273.5 L818.5 183.3" stroke="#bd4904" stroke-width="2"/>
+<path d="M813.5 273.5 L823.5 273.5" stroke="#bd4904" stroke-width="2"/>
+<path d="M813.5 183.3 L823.5 183.3" stroke="#bd4904" stroke-width="2"/>
+<circle cx="818.5" cy="199.8" r="4.6" fill="#bd4904"><title>set · 64 · 246,375.704</title></circle>
+<path d="M510.0 96.0 L530.0 96.0" stroke="#00795c" stroke-width="5"/>
+<text x="538" y="101" font-size="15" text-anchor="start" >Shared INCR</text>
+<path d="M224.5 320.9 L224.5 309.6" stroke="#00795c" stroke-width="2"/>
+<path d="M219.5 320.9 L229.5 320.9" stroke="#00795c" stroke-width="2"/>
+<path d="M219.5 309.6 L229.5 309.6" stroke="#00795c" stroke-width="2"/>
+<circle cx="224.5" cy="315.2" r="4.6" fill="#00795c"><title>shared · 1 · 127,069.147</title></circle>
+<path d="M427.5 269.3 L427.5 242.6" stroke="#00795c" stroke-width="2"/>
+<path d="M422.5 269.3 L432.5 269.3" stroke="#00795c" stroke-width="2"/>
+<path d="M422.5 242.6 L432.5 242.6" stroke="#00795c" stroke-width="2"/>
+<circle cx="427.5" cy="243.7" r="4.6" fill="#00795c"><title>shared · 4 · 201,015.234</title></circle>
+<path d="M630.5 381.9 L630.5 165.7" stroke="#00795c" stroke-width="2"/>
+<path d="M625.5 381.9 L635.5 381.9" stroke="#00795c" stroke-width="2"/>
+<path d="M625.5 165.7 L635.5 165.7" stroke="#00795c" stroke-width="2"/>
+<circle cx="630.5" cy="177.8" r="4.6" fill="#00795c"><title>shared · 16 · 269,214.345</title></circle>
+<path d="M833.5 295.6 L833.5 237.8" stroke="#00795c" stroke-width="2"/>
+<path d="M828.5 295.6 L838.5 295.6" stroke="#00795c" stroke-width="2"/>
+<path d="M828.5 237.8 L838.5 237.8" stroke="#00795c" stroke-width="2"/>
+<circle cx="833.5" cy="290.8" r="4.6" fill="#00795c"><title>shared · 64 · 152,323.891</title></circle>
+</g></svg>
