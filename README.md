@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 6D** compares [two execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 6E** adds [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## How concurrent clients share data
 
@@ -53,11 +53,12 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | Section | Contents |
 | --- | --- |
 | `SERVER` | FerrumDB package version, monotonic uptime, TCP port, pointer width and OS |
+| `CLIENTS` | Active, maximum and peak clients, admissions, rejections, closures and timeouts |
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
 | `STATS` | Accepted connections, processed commands, outcomes, protocol errors and storage mutation counters |
 | `KEYSPACE` | A `db0` row only when the database contains keys. Expiration counts are zero. |
 
-`INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all four supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
+`INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all five supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
 
 For example, `INFO KEYSPACE SERVER` returned sections in server order on a local Windows run. Uptime, port, platform and key count depend on the running instance.
 
@@ -424,7 +425,15 @@ cargo run --release -- --engine mutex
 cargo run --release -- --engine dedicated --queue-capacity 1024
 ```
 
-Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. Press Ctrl+C to stop the server. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
+Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. For graceful shutdown, start with `--interactive` and type `shutdown` or `quit` locally. Ctrl+C can terminate the process without cleanup. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
+
+Use `cargo run -- --help` for all options. Timeouts use whole seconds. A response has 30 seconds to write by default. Shutdown allows 5 seconds before forcing remaining sockets closed. In-memory data is lost on exit.
+
+```sh
+cargo run --release -- --interactive --max-clients 64 --idle-timeout 30
+```
+
+After `cargo build --release`, run `python -B examples/connection_management.py` to see admission, idle expiry and local shutdown on both engines. Add `--stress` for eight bounded connection waves.
 
 ## Try the server
 
@@ -560,6 +569,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The executable has no admission limit or socket deadlines. Idle clients and slow readers can exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
 There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

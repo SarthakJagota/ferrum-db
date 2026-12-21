@@ -1,10 +1,14 @@
 # How FerrumDB serves concurrent clients
 
-## Phase 6D engine selection
+## Connection management
 
-Both engines use the same TCP workers. The default mutex design is detailed below. With `--engine dedicated`, the listener posts an acceptance event before spawning the worker. Each worker submits a decoded frame, waits for its private reply and finishes writing before it submits another frame. The database thread alone updates storage and runtime counters. Its nonblocking reply send leaves it free to handle another client even when a TCP reader stalls.
+[Phase 6E](server-lifecycle.md) limits live workers to 128 by default. Only the listener owns the worker registry. RAII permits and a short lifecycle mutex protect admission and consistent client snapshots independently of the database. Both engines observe the same shutdown boundary.
 
-Queue capacity limits pending messages. A full queue parks producers, including the listener when it records an acceptance. Commands serialize in dequeue order and other clients may run between pipeline entries. [Execution engines](execution-engines.md) covers bounded submission, owner exit and the [matched results](../benchmarks/results/engine_comparison/report.md).
+## Engine selection
+
+Both engines use the same TCP workers. The default mutex design is detailed below. With `--engine dedicated`, the listener records admission locally before spawning the worker. Each worker submits a decoded frame, waits for its private reply and finishes writing before it submits another frame. The database thread alone updates storage, command and protocol counters. Its nonblocking reply send leaves it free to handle another client even when a TCP reader stalls.
+
+Queue capacity limits pending messages. A full queue parks producers, while the listener remains independent of the inbox. Commands serialize in dequeue order and other clients may run between pipeline entries. [Execution engines](execution-engines.md) covers bounded submission, owner exit and the [matched results](../benchmarks/results/engine_comparison/report.md).
 
 ## Default mutex design
 
@@ -59,22 +63,22 @@ type SharedState = Arc<Mutex<ServerState>>;
 ## A request from wire to wire
 
 1. The worker reads into its own array. The decoder consumes the new slice and retains any incomplete frame. Neither step touches the mutex.
-2. For a complete frame, the worker obtains the guard. The dispatcher validates the request, runs the entire command and builds an owned `Frame`. The runtime records success or command error exactly once.
-3. The block ends and the guard drops. The worker clears its output vector, encodes the frame, drops the frame and calls `write_all`. Only then does it process the next frame in the same input slice.
+2. For a complete frame, the worker checks the drain flag and, if still running, obtains the guard. The dispatcher validates the request, runs the entire command and builds an owned `Frame`. The runtime records success or command error exactly once.
+3. The block ends and the guard drops. The worker clears its output vector, encodes the frame, drops the frame and writes the bytes under one deadline. Only then does it process the next frame in the same input slice.
 
-This is the critical section in [`handle_connection`](../src/server.rs).
+This abridged example combines the mutex path of [`Worker::execute`](../src/server.rs) with the caller's reply step.
 
 ```rust
 let response = {
     let mut state = lock_state(shared)?;
     state.execute(request)
 };
-reply(&mut stream, &mut output, response)?;
+reply(stream, &mut output, response, config.write_timeout)?;
 ```
 
 A GET hit copies bytes while the stored value is protected. A packet carrying the old value can still be in flight while another client replaces the key. An owned response makes that safe. MGET performs both its budget calculation and copying under the guard. INFO builds its text payload there as part of the command. The separate RESP2 encoder runs after unlock. Large copies and report formatting still contribute to lock time.
 
-The listener reads the stream's local address before taking a brief guard for `accepted`. A worker takes a separate brief guard to record a terminal protocol error. That temporary guard drops at the end of the counter statement, before the error reply. No guard spans a socket call, thread creation, join, logging, sleep or disk access. If a reader stops draining a socket, its worker may block in the operating system without preventing other commands from taking the lock.
+The listener records the stream's port under the lifecycle mutex. A worker takes a separate brief guard to record a terminal protocol error. That temporary guard drops at the end of the counter statement, before the error reply. No guard spans a socket call, thread creation, join, logging, sleep or disk access. If a reader stops draining a socket, its worker retries nonblocking writes until the response deadline without preventing other commands from taking the lock.
 
 ## Why lock the whole command?
 
@@ -102,7 +106,7 @@ One increment vanished. With one guard from the lookup through checked arithmeti
 
 ## Statistics and failures
 
-Runtime counts accepted streams before spawning, including an accepted socket whose worker fails to start. The dispatcher borrows `&mut self.store` and `&self.runtime` from disjoint fields. Once dispatch returns, the runtime borrow ends and `completed` records the result. INFO therefore observes all preceding command completions and excludes its own. A later INFO includes that first INFO. Storage counters, memory, peak bytes and keyspace belong to the same snapshot. Counters keep their [existing saturating rules](architecture.md#when-counters-advance). No separate atomic counters are needed.
+The lifecycle state counts accepted streams before spawning, including an accepted socket whose worker fails to start. The dispatcher borrows `&mut self.store` and `&self.runtime` from disjoint fields. Once dispatch returns, the runtime borrow ends and `completed` records the result. INFO therefore observes all preceding command completions and excludes its own. A later INFO includes that first INFO. Storage counters, memory, peak bytes and keyspace belong to the same snapshot. Counters keep their [existing saturating rules](architecture.md#when-counters-advance). No separate atomic counters are needed.
 
 | Event | Action |
 | --- | --- |
@@ -115,15 +119,15 @@ Runtime counts accepted streams before spawning, including an accepted socket wh
 
 ### Poisoning policy
 
-If a thread unwinds while holding the mutex, an invariant might be broken. On poison, `lock_state` returns an I/O error that requires a restart. It never extracts the inner state or clears the poison flag. Workers end on their next failed acquisition. The listener returns an error on its next attempt to record a connection, and the executable exits with failure. There is no background shutdown signal to wake an idle socket or a blocked accept. A finite input also checks for poison after its remaining workers finish. The unit test deliberately panics in a child holding the guard and verifies that subsequent access fails closed. Restarting loses this in-memory database.
+If a thread unwinds while holding the mutex, an invariant might be broken. On poison, `lock_state` returns an I/O error that requires a restart. It never extracts the inner state or clears the poison flag. Workers end on their next failed acquisition. The live accept loop detects poisoning and initiates a drain before returning the error. A finite input also checks for poison after its remaining workers finish. The unit test deliberately panics in a child holding the guard and verifies that subsequent access fails closed. Restarting loses this in-memory database.
 
 ## Worker lifetime and limits
 
-The listener spawns **one OS thread per connection**. It drops finished handles on subsequent accepts with `is_finished` and never joins a running worker during acceptance. Finished handles can remain until another accept or until the iterator ends. For finite input, such as a test server, it joins remaining workers outside the lock. Test clients close their streams and server sockets have deadlines. A fatal listener error returns immediately and drops the handles. Dropping a handle detaches a live thread. The executable exits on such an error.
+The listener spawns one OS thread per admitted connection. Every live loop iteration reaps completed handles using `is_finished` and `join`. Dropping a join handle would detach a live thread. A weak socket reference permits read interruption while the worker owns the socket. The bounded registry is scanned in time proportional to its current size.
 
-This local educational server binds to loopback. There is no authentication, connection admission limit, graceful shutdown or production socket timeout. An idle client still consumes a thread and socket. Many clients can exhaust stack space, socket handles, scheduler capacity or memory for requests and replies. Recovering from a failed thread spawn cannot prevent global resource exhaustion. The 16 MiB limit applies per stored string. INFO's dataset figures exclude worker stacks, decoder state and output buffers.
+During shutdown the listener stops admitting work, releases the listening socket, interrupts reads and allows the current response to drain. After the grace window it shuts down both directions of remaining sockets, joins workers, then joins the dedicated owner if present. The compatibility iterator waits for clients to finish naturally on input exhaustion. See [shutdown semantics](server-lifecycle.md#shutdown-policy).
 
-One mutex also serializes unrelated keys, reads and counter updates. Long commands can delay other workers and the listener's connection accounting. Scanning worker handles on each accept costs time proportional to the retained handles. Future work can bound connections, define idle timeouts and shutdown, and measure contention before considering other execution models. Any later design must preserve multi-key atomicity and coherent statistics.
+Worker stacks and socket buffers remain outside storage accounting. Idle expiry is optional. Large commands can delay other commands, and many maximum-sized values can still exhaust memory.
 
 ## Measuring contention
 

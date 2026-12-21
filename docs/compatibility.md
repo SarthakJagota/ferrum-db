@@ -25,7 +25,7 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 | `APPEND key value` | Integer byte length | Empty suffix allowed | Rejects a resulting string over 16 MiB | Passed binary append |
 | `STRLEN key` | Integer byte length | — | Missing and empty both return zero | Passed multibyte UTF-8 |
 | `DBSIZE` | Integer distinct key count | — | db0 only. No SELECT | Passed populated and empty counts |
-| `INFO [section ...]` | Bulk text with CRLF delimiters | SERVER, MEMORY, STATS, KEYSPACE, DEFAULT, ALL, EVERYTHING, multiple selectors | Four sections only. Unknown names ignored. No fabricated Redis version or process memory fields | Passed parsed values, filters, aliases, empty and populated keyspace |
+| `INFO [section ...]` | Bulk text with CRLF delimiters | SERVER, CLIENTS, MEMORY, STATS, KEYSPACE, DEFAULT, ALL, EVERYTHING, multiple selectors | Five sections only. Unknown names ignored. No fabricated Redis version or process memory fields | Passed parsed values, filters, aliases, empty and populated keyspace |
 
 ## Protocol and limits
 
@@ -36,6 +36,14 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
 - [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. Expiration fields are always zero. [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
 - Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, expiration, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+
+## Client limits and local shutdown
+
+A client is one physical TCP connection. Connection pools can consume multiple slots. With the default 128 slots occupied, the listener attempts one nonblocking `-ERR max number of clients reached\r\n` write and closes the excess connection. Delivery is best effort. A driver may report EOF or reset. This implements a subset of Redis behavior with a local permit policy and FerrumDB-specific counters.
+
+`INFO CLIENTS` reports `connected_clients`, `maxclients` and [FerrumDB lifecycle fields](server-lifecycle.md#clients-and-accounting). The client calling INFO occupies a slot. Idle disconnects close the socket. The optional redis-py checks use two pools to verify idle expiry and reconnection on both engines. Use caution retrying mutations after connection loss because a missing reply can follow a successful write.
+
+There is no CLIENT LIST, CLIENT KILL or network SHUTDOWN command. Type `quit` or `shutdown` into the local server terminal only when started with `--interactive`. This does not persist keys.
 
 ## Reproduce the independent check
 

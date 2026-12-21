@@ -1,5 +1,25 @@
 # FerrumDB architecture
 
+## Phase 6E bounded server lifecycle
+
+The executable binds a [Server](../src/server.rs) from one validated configuration. The listener owns a [bounded set of worker handles](../src/server/workers.rs). It accepts nonblocking sockets and waits on a condition variable when no connection is pending. Each admitted connection moves a [permit](../src/lifecycle.rs) into its worker. The listener can read lifecycle state without touching either database engine. INFO takes one small copy of the connection counters. The default engine is still mutex.
+
+```mermaid
+flowchart LR
+    L[Listener] --> A{Admission}
+    A -->|Full| R[Best effort error and close]
+    A -->|Draining| C[Close]
+    A -->|Permit| W[Socket worker]
+    W -->|Decoded and admitted| E[Selected execution engine]
+    E -->|Owned response| W
+    W -->|Exit or unwind| P[Permit drops]
+    P --> A
+    S[Shutdown handle] --> L
+    S --> W
+```
+
+See [server lifecycle](server-lifecycle.md) for the command boundary, timeout semantics, counter invariants and shutdown outcomes. Sections below record earlier phases where explicitly labeled.
+
 ## Phase 6D execution engines
 
 [The CLI](../src/main.rs) selects a public `server::Engine`. Existing `serve` callers get the mutex. `serve_with_engine` starts one database per invocation and supplies a private `Worker` enum to the common TCP handler. A worker either borrows mutable state under the existing guard or transfers a complete frame to [one database owner](../src/server/dedicated.rs). Only the owner can reach its store and runtime. The same `ServerState::execute` implements the command boundary for both engines.
@@ -50,7 +70,7 @@ FerrumDB exposes a subset of [Redis INFO](https://redis.io/docs/latest/commands/
 
 ### Runtime ownership and timing
 
-Each call to [server::serve](../src/server.rs) creates one [Runtime](../src/runtime.rs) and one Store before asking for the first connection. Both live in the same shared allocation until the last strong owner drops it. Every server instance starts with fresh counters. Runtime owns the monotonic start instant, current local TCP port and event counters. Storage owns all key data and mutation statistics. The protocol decoder owns only the current connection's framing state.
+Each call to [server::serve](../src/server.rs) creates one [Runtime](../src/runtime.rs) and one Store before asking for the first connection. Both live in the same shared allocation until the last strong owner drops it. Every server instance starts with fresh counters. Runtime owns the monotonic start instant, command and protocol counters, and a handle to the lifecycle snapshot containing the port and connection counters. Storage owns all key data and mutation statistics. The protocol decoder owns only the current connection's framing state.
 
 The listener binds to loopback. The default is port 6380. With `--port 0` the OS assigns an available port and the executable prints the bound address. The iterator-based server obtains the actual local port from the accepted stream. If the OS cannot supply a local address, INFO omits that field. `Instant` measures elapsed whole seconds from the start of the serve loop, including idle time before the first accept. Days are complete 86,400-second intervals from the same sample. Cargo supplies `ferrumdb_version`. `usize::BITS` and `std::env::consts::OS` report target pointer width and OS. There is no simulated Redis version.
 
@@ -79,7 +99,7 @@ For example, `INCR k` on `abc` adds a command error and a failed mutation. `INCR
 
 The [formatter](../src/command/info.rs) matches the bulk section arguments as ASCII case-insensitive byte slices. The dispatcher checks every argument type first, even after an ALL selector. Four flags record the union of requested sections. Unknown names, including binary data, never appear in the result. No arguments, DEFAULT, ALL and EVERYTHING all select the four available sections. Unsupported-only requests produce `$0\r\n\r\n`.
 
-The fixed output order is Server, Memory, Stats and Keyspace. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 shows the distinct key count and zero expiration metrics. There is no TTL implementation.
+The network output order is Server, Clients, Memory, Stats and Keyspace. Standalone dispatch omits Clients because it has no live listener. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 shows the distinct key count and zero expiration metrics. There is no TTL implementation.
 
 `std::fmt::Write` appends fields into one String. `into_bytes` transfers that allocation into the bulk frame. The encoder then writes the response to its reusable connection buffer. Selection costs O(S) for S section arguments. Request decoding also processes the incoming bytes. Formatting costs O(B) time and space for B report bytes. The fixed field set and bounded numeric widths bound B independently of stored keys, payload lengths and repeated selectors. The storage snapshot and key count take O(1) time and space. No keys or payloads are traversed.
 
@@ -433,11 +453,11 @@ FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/referen
 ### Connection lifecycle
 
 1. `src/main.rs` prints the version banner. `--version` exits immediately. Otherwise the process binds the listener and prints the address only on success. A bind failure reports the address and OS error.
-2. `server::serve` creates shared state once. For each accepted stream it records the port and connection count, then starts a worker with the stream and a cloned `Arc`. A spawn failure closes that connection. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
+2. `Server::run` creates the selected engine once. For each accepted stream it records the port and connection count. Only an admitted connection starts a worker with a permit and engine handle. A spawn failure closes that connection. Interrupted accepts and peers lost in the queue are skipped. Other listener errors reach the entry point.
 3. Each worker calls `handle_connection`, which creates an `IncrementalDecoder`, a 4096-byte read buffer and a reusable output vector. It retries interrupted reads. A positive read supplies only the new bytes to `feed`.
 4. Each successful feed advances the borrowed slice by exactly the consumed count. A zero or out-of-range count ends the connection defensively. A partial request stays in the decoder, even across a split CRLF or binary payload.
-5. For each completed frame, `ServerState::execute` invokes `command::execute_with_runtime` and records the outcome under one guard. After releasing it the worker clears the output vector, encodes the owned reply and calls `write_all` before feeding any remaining suffix. Replies stay in order with at most one pending per worker. A partial second request never delays a complete first reply.
-6. A zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state. The listener accepts other clients independently.
+5. For each completed frame that passes the drain check, `ServerState::execute` invokes `command::execute_with_runtime` and records the outcome on the selected engine. The worker clears the output vector, encodes the owned reply and writes it under one response deadline before feeding any remaining suffix. Replies stay in order with at most one pending per worker. A partial second request never delays a complete first reply.
+6. Outside shutdown, a zero-byte read calls `finish()`. Clean EOF sends nothing further. A client that has closed only its sending half can still read replies and any truncation error. Returning drops the stream and its connection-local state. The listener accepts other clients independently.
 
 ### Commands and failure handling
 
@@ -462,7 +482,7 @@ For example, `*1\r\n$4\r\nPING\r\n` immediately followed by `*2\r\n$4\r\nECHO\r\
 
 The server borrows the receive slice only during a feed. The decoder owns partial payloads and completed child frames under the [six decoder limits](#decoder-limits). `PING message` and `ECHO message` move the original bulk vector into the reply. Encoding copies the bytes into the output vector once. The server drops the reply before the blocking write. A single bulk reply can carry 16 MiB plus 13 framing bytes. The [MGET response budget](#mget-response-budget) applies to complete arrays. Vector capacity may exceed logical length and remains available for reuse until disconnect. A large request and its encoded reply can coexist in memory.
 
-The database outlives individual connections. An idle sender or a client that stops reading can occupy a worker indefinitely. The executable sets no socket timeouts or connection limit. Worker stacks, reply buffers and partially decoded requests can accumulate across connections.
+The database outlives individual connections. Phase 6E bounds worker count and response writes. Idle reads can occupy a slot indefinitely with the default disabled idle timeout. Worker stacks, reply buffers and partially decoded requests can accumulate across connections.
 
 ### Verification
 

@@ -41,9 +41,8 @@ sequenceDiagram
     participant Q as Bounded inbox
     participant D as Sole database thread
     participant R as Private reply slot
-    L->>Q: Accepted(port)
+    L->>L: Record acceptance and reserve a slot
     L->>W: Move socket and session into worker
-    Q->>D: Record acceptance
     W->>W: Decode a complete frame
     W->>Q: Execute(frame, reply sender)
     Q->>D: Move request to owner
@@ -59,22 +58,22 @@ In [dedicated mode](../src/server/dedicated.rs), one named thread constructs and
 
 - The mutex acquisition order or the owner's receive order determines what each command sees. No clock orders requests sent on different sockets. A successful acknowledgement precedes a later request sent because of that acknowledgement.
 - The engine finishes one command before the next. This includes checking NX or XX, read-modify-write arithmetic, overflow validation, the 16 MiB string policy, multi-key validation and storage accounting. MGET sees a single snapshot. MSET cannot expose half an update. A pipeline preserves per-connection response order but other clients can execute between its commands.
-- The listener submits `Accepted` before launching that worker. Even if execution of this event is delayed, that worker cannot overtake it. An accepted socket counts even if its worker fails to start. An unrecoverable framing or truncation error submits one `ProtocolError` before the terminal error reply. Connection-local command errors leave the stream usable.
+- Since Phase 6E the listener records admission under the lifecycle mutex before starting the worker. An accepted socket counts even if its worker fails to start. An unrecoverable framing or truncation error submits one `ProtocolError` before the terminal error reply. Connection-local command errors leave the stream usable.
 - Only `Execute` counts as a command. INFO reads the already completed outcomes, storage counters, port and uptime, then counts its own outcome. All counters keep the existing saturating arithmetic. Internal events never enter the public command namespace.
 
 ### Backpressure and memory
 
-`sync_channel(capacity)` parks a producer when no slot is free. That worker stops consuming socket input. When kernel buffers fill, TCP flow control reaches the sender. A busy queue can also delay the listener's acceptance accounting. A larger inbox can absorb bursts but also lets more requests wait behind a slow command. It cannot increase the service rate of a single owner.
+`sync_channel(capacity)` parks a producer when no slot is free. That worker stops consuming socket input. When kernel buffers fill, TCP flow control reaches the sender. The listener needs no queue slot for connection accounting. A larger inbox can absorb bursts but also lets more requests wait behind a slow command. It cannot increase the service rate of a single owner.
 
-A worker submits at most one request, including in a pipeline. For 64 workers, 128 and 1,024 slots both exceed the maximum simultaneous command count. Connection and protocol events share this inbox. The bound is on **messages**. Even considering only one 16 MiB value per queued SET, 1,024 such values would occupy 16 GiB if enough workers were active. Blocked producers, stored values, keys, multi-argument frames, pending replies, worker stacks and socket buffers add to memory use. Channel slots do not reserve maximum-size strings. An unbounded inbox would allow the backlog to grow with the number of producers. This experiment does not cap the connection count or total memory.
+A worker submits at most one request, including in a pipeline. For 64 workers, 128 and 1,024 slots both exceed the maximum simultaneous command count. Protocol errors also use this inbox. The bound is on **messages**. Even considering only one 16 MiB value per queued SET, 1,024 such values would occupy 16 GiB if enough workers were active. Blocked producers, stored values, keys, multi-argument frames, pending replies, worker stacks and socket buffers add to memory use. Channel slots do not reserve maximum-size strings. An unbounded inbox would allow the backlog to grow with the number of producers. Phase 6E caps connection count separately. The memory budget remains unbounded.
 
 ### Replies, disconnections and shutdown
 
 Each session creates one reusable `sync_channel(1)`. Exclusive `&mut self` access and a receive before the next submission enforce the single outstanding request. The owner uses `try_send` so a full slot or dropped receiver cannot park the database thread. A full slot would indicate a violated invariant. In either failure case the undeliverable response is dropped. A socket close can instead happen after successful delivery to the worker. The database has already recorded the command in either case. There is no automatic replay, rollback or exactly-once guarantee across client reconnects.
 
-A subtle failure case arises because a worker keeps its own reply sender. If the owner panics, blocking forever in `recv()` would still appear legal to the channel. The owner holds the only strong reference to an empty lifetime marker. The session checks a weak reference on a one-second receive timeout. It keeps waiting while the owner exists. The timeout neither cancels a slow command nor retries it. Dropping the inbox wakes blocked submitters. Engine errors close the affected worker and report that restart is required. An idle listener can remain blocked in accept until the next connection exposes the failure. No empty replacement database starts.
+A subtle failure case arises because a worker keeps its own reply sender. If the owner panics, blocking forever in `recv()` would still appear legal to the channel. The owner holds the only strong reference to an empty lifetime marker. The session checks a weak reference on a one-second receive timeout. It keeps waiting while the owner exists. The timeout neither cancels a slow command nor retries it. Dropping the inbox wakes blocked submitters. Engine errors close the affected worker and report that restart is required. The live listener checks owner termination while polling for connections. No empty replacement database starts.
 
-The owner creation error propagates. If client thread creation fails, the unstarted closure drops its socket and session. A finite server joins remaining workers, submits `Shutdown` and joins the database handle. A fatal listener error also sends shutdown and joins the owner without waiting on idle socket reads. Pending work after shutdown can fail. Dropping all command senders also ends the receive loop after queued work drains. The benchmark harness waits for client completion and reaps each private server process. Process termination is distinct from the internal join exercised by finite-server tests. Production signal handling, graceful draining on fatal errors and admission control remain outside this phase.
+The owner creation error propagates. If client thread creation fails, the unstarted closure drops its socket and session. A finite server joins remaining workers, submits `Shutdown` and joins the database handle. [Phase 6E](server-lifecycle.md) drains workers before owner shutdown on an explicit request or fatal listener error. An accepted command can finish submission after the drain starts. The owner keeps consuming until all workers join. Only then does the listener send the shutdown marker and join the owner. The historical benchmark harness separately reaps private processes by terminating them.
 
 ## Reproduce and interpret the comparison
 
