@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 6B** adds a reproducible TCP benchmark and optional command lock timings. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 6C** investigates [tail latency and worker fairness](docs/tail-latency.md). The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## How concurrent clients share data
 
@@ -286,6 +286,8 @@ Run `cargo run --example storage_stats` to see how replacement, append, conditio
 Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. Use `INFO MEMORY` for the available measurements. The separate `MEMORY` command is unsupported. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
 
 ## Network performance
+
+The [fixed-duration experiments](benchmarks/results/tail_latency/report.md) measure p99.9 and p99.99, compare worker progress and match individual GET delays to server lock timings. Run `python -B benchmarks/tail_runner.py --output target/tail-smoke` for an isolated smoke test.
 
 On one Windows 11 host with a Core i5-12450H, the default release server handled a median **37,262 GET/s with one client** and **157,979 GET/s with 16 clients** over loopback. GET p99 rose from 54.6 to 204.9 µs. These are three-run medians at depth one, with 10,000 keys and 64-byte values. See the [network measurements and limits](docs/network-benchmarks.md) and [charts](benchmarks/results/network/report.md).
 

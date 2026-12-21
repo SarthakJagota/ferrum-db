@@ -119,6 +119,8 @@ One mutex also serializes unrelated keys, reads and counter updates. Long comman
 
 ## Measuring contention
 
+The [Phase 6C diagnostics](tail-latency.md) add optional bounded event records to the lock summaries. They use connection-local sequence numbers to match measured requests after warmup. A worker's elapsed acquisition time includes scheduling delays. The default build retains the same mutex and socket policy.
+
 The [network benchmark](network-benchmarks.md) compares the ordinary release build with an optional `--features lock-metrics` build. Only complete commands are timed. Each worker timestamps the lock request, successful acquisition and point just before releasing the guard. It updates two local histograms after unlocking. It emits one summary on exit. There is no global metrics lock or INFO extension.
 
 Wait includes acquisition and any scheduling delay. Hold includes command validation, response construction and counter updates. Socket I/O, RESP2 encoding, connection bookkeeping and terminal protocol errors are outside these samples. A sum of waits from several blocked threads can exceed the wall-clock interval. Compare per-acquisition figures and the paired throughput runs before drawing conclusions.

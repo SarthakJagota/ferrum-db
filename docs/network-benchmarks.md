@@ -1,5 +1,7 @@
 # FerrumDB network benchmarks
 
+The [Phase 6C investigation](tail-latency.md) adds fixed-duration and bounded fixed-arrival modes. Its raw data and charts live in a separate directory. The fixed-operation measurements below are the original Phase 6B baseline.
+
 Phase 6B measures the existing thread-per-connection server over real TCP. No synchronization strategy changed. The [measurement tables and nine charts](../benchmarks/results/network/report.md) link to individual configurations. The [raw rows](../benchmarks/results/network/raw.csv), [pilot runs](../benchmarks/results/network/calibration.csv), [summaries](../benchmarks/results/network/summary.csv) and [environment](../benchmarks/results/network/environment.json) are separate. The earlier [storage measurements](benchmarks.md) remain a different experiment.
 
 ## Reproduce on an otherwise idle machine
