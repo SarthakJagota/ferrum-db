@@ -78,6 +78,7 @@ def verify(port):
 
 
 if __name__ == "__main__":
-    with local_server() as (tcp_port, _):
-        verify(tcp_port)
-    print("Concurrent RESP2 checks passed. Isolated server stopped.")
+    for selected in ("mutex", "dedicated"):
+        with local_server(selected) as (tcp_port, _):
+            verify(tcp_port)
+    print("Concurrent RESP2 checks passed on both engines. Isolated servers stopped.")

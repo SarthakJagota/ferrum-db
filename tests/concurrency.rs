@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 use ferrumdb::protocol::{Frame, IncrementalDecoder, encode};
 use ferrumdb::server;
 
+const ENGINES: [server::Engine; 2] = [
+    server::Engine::Mutex,
+    server::Engine::Dedicated { queue_capacity: 1 },
+];
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn request(parts: &[&[u8]]) -> Vec<u8> {
@@ -77,19 +82,23 @@ fn pair(listener: &std::net::TcpListener) -> (Client, TcpStream) {
     (Client(BufReader::new(client)), peer)
 }
 
-fn with_clients<const N: usize>(exercise: impl FnOnce([Client; N])) {
-    let listener = server::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut peers = Vec::with_capacity(N);
-    let clients = std::array::from_fn(|_| {
-        let (client, peer) = pair(&listener);
-        peers.push(peer);
-        client
-    });
-    thread::scope(|scope| {
-        scope.spawn(move || server::serve(peers.into_iter().map(Ok)).unwrap());
-        exercise(clients);
-    });
+fn with_clients<const N: usize>(exercise: impl Fn([Client; N])) {
+    for engine in ENGINES {
+        let listener = server::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut peers = Vec::with_capacity(N);
+        let clients = std::array::from_fn(|_| {
+            let (client, peer) = pair(&listener);
+            peers.push(peer);
+            client
+        });
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                server::serve_with_engine(peers.into_iter().map(Ok), engine).unwrap()
+            });
+            exercise(clients);
+        });
+    }
 }
 
 #[test]
@@ -428,31 +437,33 @@ fn stats_deltas_include_setup_and_exclude_the_current_info() {
 
 #[test]
 fn repeated_connect_and_disconnect_preserves_the_same_store() {
-    let listener = server::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let (send, incoming) = mpsc::channel();
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            let input = std::iter::from_fn(|| incoming.recv_timeout(TIMEOUT).ok().map(Ok));
-            server::serve(input).unwrap();
-        });
-        for n in 1..=64 {
-            let (mut client, peer) = pair(&listener);
+    for engine in ENGINES {
+        let listener = server::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (send, incoming) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let input = std::iter::from_fn(|| incoming.recv_timeout(TIMEOUT).ok().map(Ok));
+                server::serve_with_engine(input, engine).unwrap();
+            });
+            for n in 1..=64 {
+                let (mut client, peer) = pair(&listener);
+                send.send(peer).unwrap();
+                assert_eq!(client.integer(&[b"INCR", b"connections"]), n);
+                client
+                    .0
+                    .get_mut()
+                    .shutdown(std::net::Shutdown::Write)
+                    .unwrap();
+                assert!(client.0.fill_buf().unwrap().is_empty());
+            }
+            let (mut last, peer) = pair(&listener);
             send.send(peer).unwrap();
-            assert_eq!(client.integer(&[b"INCR", b"connections"]), n);
-            client
-                .0
-                .get_mut()
-                .shutdown(std::net::Shutdown::Write)
-                .unwrap();
-            assert!(client.0.fill_buf().unwrap().is_empty());
-        }
-        let (mut last, peer) = pair(&listener);
-        send.send(peer).unwrap();
-        drop(send);
-        assert_eq!(metric(&last.info(), "total_connections_received"), 65);
-        last.ping();
-    });
+            drop(send);
+            assert_eq!(metric(&last.info(), "total_connections_received"), 65);
+            last.ping();
+        });
+    }
 }
 
 fn check_accounting(info: &str, count: u64) {

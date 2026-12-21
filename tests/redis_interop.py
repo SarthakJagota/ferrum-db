@@ -12,7 +12,7 @@ import redis
 
 
 @contextmanager
-def local_server():
+def local_server(engine="mutex"):
     """Use a private server and let the OS select its loopback port."""
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
@@ -20,7 +20,7 @@ def local_server():
     if not binary.is_file():
         raise RuntimeError("Build FerrumDB first with cargo build --release")
     process = subprocess.Popen(
-        [str(binary), "--port", "0"], stdout=subprocess.PIPE, text=True,
+        [str(binary), "--port", "0", "--engine", engine], stdout=subprocess.PIPE, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     lines = queue.Queue()
@@ -39,7 +39,7 @@ def local_server():
                 or process.poll() is not None):
             raise RuntimeError(f"Unexpected startup output {banner!r} {address!r}")
         port = int(address.removeprefix(prefix))
-        print(f"{banner} on 127.0.0.1:{port} with redis-py {redis.__version__} RESP2")
+        print(f"{banner} ({engine}) on 127.0.0.1:{port} with redis-py {redis.__version__} RESP2")
         yield port, banner.removeprefix("FerrumDB v")
     finally:
         if process.poll() is None:
@@ -149,6 +149,7 @@ def verify(port, version):
 
 
 if __name__ == "__main__":
-    with local_server() as (tcp_port, package_version):
-        verify(tcp_port, package_version)
-    print("All 16 FerrumDB commands verified. Isolated server stopped.")
+    for selected in ("mutex", "dedicated"):
+        with local_server(selected) as (tcp_port, package_version):
+            verify(tcp_port, package_version)
+    print("All 16 FerrumDB commands verified on both engines. Isolated servers stopped.")

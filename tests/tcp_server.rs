@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 use ferrumdb::protocol::{Frame, encode};
 use ferrumdb::server;
 
+const ENGINES: [server::Engine; 2] = [
+    server::Engine::Mutex,
+    server::Engine::Dedicated { queue_capacity: 1 },
+];
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn set_timeouts(stream: &TcpStream) {
@@ -14,27 +19,29 @@ fn set_timeouts(stream: &TcpStream) {
     stream.set_write_timeout(Some(TIMEOUT)).unwrap();
 }
 
-fn with_server<const N: usize>(exercise: impl FnOnce([TcpStream; N])) {
-    let listener = server::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    // Queue every connection before spawning so accept never waits for a missing client.
-    let clients = std::array::from_fn(|_| {
-        let stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
-        set_timeouts(&stream);
-        stream
-    });
-
-    listener.set_nonblocking(true).unwrap();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let incoming = listener
-                .incoming()
-                .take(N)
-                .map(|connection| connection.inspect(set_timeouts));
-            server::serve(incoming).unwrap();
+fn with_server<const N: usize>(exercise: impl Fn([TcpStream; N])) {
+    for engine in ENGINES {
+        let listener = server::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // Queue every connection before spawning so accept never waits for a missing client.
+        let clients = std::array::from_fn(|_| {
+            let stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+            set_timeouts(&stream);
+            stream
         });
-        exercise(clients);
-    });
+
+        listener.set_nonblocking(true).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let incoming = listener
+                    .incoming()
+                    .take(N)
+                    .map(|connection| connection.inspect(set_timeouts));
+                server::serve_with_engine(incoming, engine).unwrap();
+            });
+            exercise(clients);
+        });
+    }
 }
 
 const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
@@ -253,32 +260,34 @@ fn first_completion(second: &mut TcpStream) -> (String, u64) {
     }
 }
 
-fn after_failed_response(first_request: &[u8], verify: impl FnOnce(&mut TcpStream)) {
-    let listener = server::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut first = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
-    set_timeouts(&first);
-    listener.set_nonblocking(true).unwrap();
-    let (broken, _) = listener.accept().unwrap();
-    set_timeouts(&broken);
-    // Force the reply write to fail without racing a remote reset.
-    broken.shutdown(Shutdown::Write).unwrap();
-    first.write_all(first_request).unwrap();
-    first.shutdown(Shutdown::Write).unwrap();
+fn after_failed_response(first_request: &[u8], verify: impl Fn(&mut TcpStream)) {
+    for engine in ENGINES {
+        let listener = server::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut first = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+        set_timeouts(&first);
+        listener.set_nonblocking(true).unwrap();
+        let (broken, _) = listener.accept().unwrap();
+        set_timeouts(&broken);
+        // Force the reply write to fail without racing a remote reset.
+        broken.shutdown(Shutdown::Write).unwrap();
+        first.write_all(first_request).unwrap();
+        first.shutdown(Shutdown::Write).unwrap();
 
-    let mut second = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
-    set_timeouts(&second);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let next = listener
-                .incoming()
-                .take(1)
-                .map(|stream| stream.inspect(set_timeouts));
-            server::serve(std::iter::once(Ok(broken)).chain(next)).unwrap();
+        let mut second = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+        set_timeouts(&second);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let next = listener
+                    .incoming()
+                    .take(1)
+                    .map(|stream| stream.inspect(set_timeouts));
+                server::serve_with_engine(std::iter::once(Ok(broken)).chain(next), engine).unwrap();
+            });
+            verify(&mut second);
+            drop(second);
         });
-        verify(&mut second);
-        drop(second);
-    });
+    }
 }
 
 #[test]
@@ -292,18 +301,22 @@ fn reports_an_occupied_address() {
 
 #[test]
 fn skips_transient_accept_errors_but_returns_a_listener_failure() {
-    let incoming = [
-        ErrorKind::Interrupted,
-        ErrorKind::ConnectionAborted,
-        ErrorKind::ConnectionReset,
-        ErrorKind::PermissionDenied,
-    ]
-    .into_iter()
-    .map(|kind| Err(io::Error::from(kind)));
-    assert_eq!(
-        server::serve(incoming).unwrap_err().kind(),
-        ErrorKind::PermissionDenied
-    );
+    for engine in ENGINES {
+        let incoming = [
+            ErrorKind::Interrupted,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::PermissionDenied,
+        ]
+        .into_iter()
+        .map(|kind| Err(io::Error::from(kind)));
+        assert_eq!(
+            server::serve_with_engine(incoming, engine)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
 }
 
 fn request(parts: &[&[u8]]) -> Vec<u8> {
@@ -1097,5 +1110,13 @@ fn info_keeps_a_completed_command_even_after_a_failed_reply_write() {
         assert_eq!(metric(&stats, "ferrumdb_successful_writes"), 1);
         assert_eq!(metric(&stats, "ferrumdb_protocol_errors"), 0);
         assert_eq!(metric(&stats, "ferrumdb_command_errors"), 0);
+    });
+}
+
+#[test]
+fn lost_increment_reply_does_not_repeat_the_mutation() {
+    after_failed_response(&request(&[b"INCR", b"counter"]), |second| {
+        first_completion(second);
+        exchange(second, &request(&[b"INCR", b"counter"]), b":2\r\n");
     });
 }
