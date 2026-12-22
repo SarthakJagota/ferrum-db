@@ -135,6 +135,7 @@ def verify(port, version):
         check("Protocol errors", stats["ferrumdb_protocol_errors"], 0)
         verify_expiration(client, prefix + b"ttl:\0\xff")
         verify_set_expiration(client, prefix + b"set:\0\xff")
+        verify_active_expiration(client, prefix)
 
     with redis.Redis(**options, driver_info=None) as client:
         check("GET after reconnect", client.get(empty), binary)
@@ -211,6 +212,27 @@ def verify_set_expiration(client, key):
     check("SET KEEPTTL NX creates a persistent key", client.set(key, b"fresh", nx=True, keepttl=True), True)
     check("PTTL after SET KEEPTTL on missing key", client.pttl(key), -1)
     check("DEL expiration fixture", client.delete(key), 1)
+
+
+def verify_active_expiration(client, prefix):
+    initial_count = client.dbsize()
+    initial_stats = client.info("stats")
+    keys = [prefix + f"unvisited:{i}".encode() for i in range(8)]
+    with client.pipeline(transaction=False) as pipe:
+        for key in keys:
+            pipe.set(key, b"active TTL", px=600)
+        check("Insert unvisited volatile keys", pipe.execute(), [True] * len(keys))
+    check("Physical count before active cleanup", client.dbsize(), initial_count + len(keys))
+    deadline = time.monotonic() + 6
+    while client.dbsize() != initial_count:
+        if time.monotonic() >= deadline:
+            raise AssertionError("physical count still includes unvisited expired keys")
+        time.sleep(.025)
+    stats = client.info("stats")
+    check("Active removals without accessing fixture keys",
+          stats["ferrumdb_active_expirations"] - initial_stats["ferrumdb_active_expirations"], len(keys))
+    check("Lazy removals during maintenance probe",
+          stats["ferrumdb_lazy_expirations"] - initial_stats["ferrumdb_lazy_expirations"], 0)
 
 
 def verify_idle(port):
