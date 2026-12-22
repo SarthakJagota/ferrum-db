@@ -1,6 +1,6 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
 use super::stats::Accounting;
-use super::{Entry, Store};
+use super::{Entry, Store, Value, write_entry};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -70,6 +70,26 @@ pub(crate) enum ExpireCondition {
     Earlier { require_deadline: bool },
 }
 
+pub(crate) enum SetCondition {
+    Always,
+    IfMissing,
+    IfPresent,
+}
+
+pub(crate) enum SetExpiry {
+    Clear,
+    Keep,
+    After(i64),
+    At(i64),
+}
+
+fn relative_deadline(now: u64, milliseconds: i64) -> Result<i64, TimeError> {
+    i64::try_from(now)
+        .map_err(|_| TimeError::Overflow)?
+        .checked_add(milliseconds)
+        .ok_or(TimeError::DeadlineOutOfRange)
+}
+
 impl ExpireCondition {
     fn accepts(self, current: Option<NonZeroU64>, proposed: Option<NonZeroU64>) -> bool {
         match self {
@@ -132,9 +152,12 @@ impl Store {
         }
     }
 
-    fn reclaim(&mut self, key: &[u8], cause: Removal) {
+    fn reclaim(&mut self, key: &[u8], cause: Removal) -> bool {
         if let Some((stored, entry)) = self.entries.remove_entry(key) {
             self.accounting.removed(&stored, &entry, cause);
+            true
+        } else {
+            false
         }
     }
 
@@ -154,6 +177,74 @@ impl Store {
 }
 
 impl Store {
+    pub(crate) fn set_with_options(
+        &mut self,
+        key: Vec<u8>,
+        value: Value,
+        condition: SetCondition,
+        expiry: SetExpiry,
+    ) -> Result<bool, TimeError> {
+        let (now, proposed) = match expiry {
+            SetExpiry::After(ms) | SetExpiry::At(ms) => {
+                if ms <= 0 {
+                    return Err(TimeError::DeadlineOutOfRange);
+                }
+                let now = self.clock.now()?;
+                let deadline = if matches!(expiry, SetExpiry::After(_)) {
+                    relative_deadline(now, ms)?
+                } else {
+                    ms
+                };
+                (Some(now), NonZeroU64::new(deadline as u64))
+            }
+            SetExpiry::Clear | SetExpiry::Keep => {
+                let has_deadline = self.accounting.volatile != 0
+                    && self
+                        .entries
+                        .get(key.as_slice())
+                        .is_some_and(|e| e.expires_at.is_some());
+                let now = has_deadline.then(|| self.clock.now()).transpose()?;
+                (now, None)
+            }
+        };
+
+        self.expire_if_needed(&key, now);
+        let current = self.entries.get(key.as_slice());
+        if (matches!(condition, SetCondition::IfMissing) && current.is_some())
+            || (matches!(condition, SetCondition::IfPresent) && current.is_none())
+        {
+            self.accounting.rejected();
+            return Ok(false);
+        }
+
+        if proposed
+            .zip(now)
+            .is_some_and(|(deadline, now)| deadline.get() <= now)
+        {
+            // An accepted past timestamp is an applied write and an immediate
+            // expiration. The replacement never needs a slot or buffer account.
+            if !self.reclaim(&key, Removal::Immediate) {
+                self.accounting.record_expiration();
+            }
+            self.accounting.wrote();
+            return Ok(true);
+        }
+
+        let expires_at = if matches!(expiry, SetExpiry::Keep) {
+            current.and_then(|entry| entry.expires_at)
+        } else {
+            proposed
+        };
+        write_entry(
+            self.entries.entry(key),
+            value,
+            expires_at,
+            &mut self.accounting,
+        );
+        self.accounting.observe_peak();
+        Ok(true)
+    }
+
     pub(crate) fn lifetime(&mut self, key: &[u8]) -> Result<Lifetime, TimeError> {
         let now = self.clock.now()?;
         self.expire_if_needed(key, Some(now));
@@ -170,13 +261,10 @@ impl Store {
         condition: ExpireCondition,
     ) -> Result<bool, TimeError> {
         let now = self.clock.now()?;
-        let signed_now = i64::try_from(now).map_err(|_| TimeError::Overflow)?;
-        let deadline = signed_now
-            .checked_add(milliseconds)
-            .ok_or(TimeError::DeadlineOutOfRange)?;
+        let deadline = relative_deadline(now, milliseconds)?;
         // A due proposal compares below every live deadline. A missing
         // current deadline is handled separately as an infinite lifetime.
-        let proposed = if deadline > signed_now {
+        let proposed = if milliseconds > 0 {
             NonZeroU64::new(deadline as u64)
         } else {
             None

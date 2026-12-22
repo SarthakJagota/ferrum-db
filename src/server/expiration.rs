@@ -15,6 +15,70 @@ fn send(worker: &mut Worker, args: &[&[u8]]) -> Frame {
 }
 
 #[test]
+fn timed_set_nx_publishes_the_winning_value_and_deadline_together() {
+    for engine in [Engine::Mutex, Engine::Dedicated { queue_capacity: 1 }] {
+        let mut state = ServerState::new(ShutdownHandle::new(8));
+        let clock = state.store.manual_clock(100, 0);
+        let db = Database::with_state(engine, state).unwrap();
+        let mut observer = db.worker().unwrap();
+        assert_eq!(
+            send(&mut observer, &[b"SET", b"k", b"old", b"PX", b"3"]),
+            Frame::SimpleString("OK".into())
+        );
+        clock.store(103, Relaxed);
+        let barrier = Barrier::new(4);
+        let sessions: Vec<_> = (1..=4).map(|id| (id, db.worker().unwrap())).collect();
+        let winners = thread::scope(|scope| {
+            let jobs: Vec<_> = sessions
+                .into_iter()
+                .map(|(id, mut worker)| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let bytes = [b'0' + id];
+                        barrier.wait();
+                        match send(&mut worker, &[b"SET", b"k", &bytes, b"NX", b"PX", &bytes]) {
+                            Frame::SimpleString(reply) if reply == "OK" => Some(id),
+                            Frame::NullBulkString => None,
+                            reply => panic!("unexpected SET reply {reply:?}"),
+                        }
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .filter_map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(winners.len(), 1);
+        let winner = winners[0];
+        assert_eq!(
+            send(&mut observer, &[b"GET", b"k"]),
+            Frame::BulkString(vec![b'0' + winner])
+        );
+        assert_eq!(
+            send(&mut observer, &[b"PTTL", b"k"]),
+            Frame::Integer(i64::from(winner))
+        );
+        clock.store(103 + u64::from(winner), Relaxed);
+        assert_eq!(send(&mut observer, &[b"GET", b"k"]), Frame::NullBulkString);
+        let Frame::BulkString(info) = send(&mut observer, &[b"INFO", b"STATS"]) else {
+            panic!("expected INFO");
+        };
+        let info = String::from_utf8(info).unwrap();
+        assert!(info.lines().any(|line| line == "expired_keys:2"));
+        assert!(
+            info.lines()
+                .any(|line| line == "ferrumdb_lazy_expirations:2")
+        );
+        assert!(
+            info.lines()
+                .any(|line| line == "ferrumdb_rejected_conditional_writes:3")
+        );
+        drop(observer);
+        db.finish().unwrap();
+    }
+}
+
+#[test]
 fn public_expiration_commands_are_atomic_across_sessions() {
     for engine in [Engine::Mutex, Engine::Dedicated { queue_capacity: 1 }] {
         let mut state = ServerState::new(ShutdownHandle::new(8));

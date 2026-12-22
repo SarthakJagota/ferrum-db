@@ -83,23 +83,19 @@ pub struct Store {
 fn write_entry(
     slot: MapEntry<'_, Vec<u8>, Entry>,
     value: Value,
+    expires_at: Option<NonZeroU64>,
     accounting: &mut Accounting,
 ) -> Option<Value> {
+    accounting.volatile += usize::from(expires_at.is_some());
     match slot {
         MapEntry::Vacant(slot) => {
-            let stored = slot.insert_entry(Entry {
-                value,
-                expires_at: None,
-            });
+            let stored = slot.insert_entry(Entry { value, expires_at });
             accounting.inserted(stored.key(), &stored.get().value);
             None
         }
         MapEntry::Occupied(mut slot) => {
-            // Only the value changes. An equal incoming key may have more spare bytes.
-            let old = slot.insert(Entry {
-                value,
-                expires_at: None,
-            });
+            // The original key buffer remains owned by this slot.
+            let old = slot.insert(Entry { value, expires_at });
             accounting.volatile -= usize::from(old.expires_at.is_some());
             accounting.replaced(&old.value, &slot.get().value);
             Some(old.value)
@@ -116,7 +112,7 @@ impl Store {
     /// Insert a value, returning the previous value if the key was present.
     pub fn set(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
         self.expire_if_needed(&key, self.operation_time());
-        let old = write_entry(self.entries.entry(key), value, &mut self.accounting);
+        let old = write_entry(self.entries.entry(key), value, None, &mut self.accounting);
         self.accounting.observe_peak();
         old
     }
@@ -129,7 +125,7 @@ impl Store {
             self.accounting.rejected();
             return false;
         }
-        write_entry(slot, value, &mut self.accounting);
+        write_entry(slot, value, None, &mut self.accounting);
         self.accounting.observe_peak();
         true
     }
@@ -166,7 +162,7 @@ impl Store {
         let now = self.operation_time();
         for (key, value) in pairs {
             self.expire_if_needed(&key, now);
-            write_entry(self.entries.entry(key), value, &mut self.accounting);
+            write_entry(self.entries.entry(key), value, None, &mut self.accounting);
         }
         self.accounting.observe_peak();
     }

@@ -1,5 +1,7 @@
 //! An independent four-slot model. Advancing time does not touch any slot.
 use super::*;
+use crate::command::execute;
+use crate::protocol::Frame;
 use crate::storage::{StorageError, Value};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -36,6 +38,9 @@ struct Model {
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Set,
+    SetAfter,
+    SetAt,
+    SetKeep,
     Nx,
     Xx,
     Get,
@@ -54,8 +59,8 @@ enum Op {
 fn operation() -> impl Strategy<Value = Op> {
     use Op::*;
     proptest::sample::select(vec![
-        Set, Nx, Xx, Get, Delete, Exists, Mget, Mset, Append, Add, Subtract, Assign, Assign,
-        Assign, Remove, Advance, Advance,
+        Set, SetAfter, SetAt, SetKeep, Nx, Xx, Get, Delete, Exists, Mget, Mset, Append, Add,
+        Subtract, Assign, Assign, Assign, Remove, Advance, Advance,
     ])
 }
 
@@ -197,6 +202,47 @@ proptest! {
                     if matches!(op, Set) || matches!(op, Xx) == present {
                         m.slots[i] = Some(Record::new(data));
                     }
+                }
+                SetAfter | SetAt | SetKeep => {
+                    let mut args = vec![b"SET".to_vec(), key.to_vec(), data.clone()];
+                    let applied = match j % 3 {
+                        0 => true,
+                        1 => {
+                            args.push(b"NX".to_vec());
+                            !present
+                        }
+                        _ => {
+                            args.push(b"XX".to_vec());
+                            present
+                        }
+                    };
+                    let deadline = match op {
+                        SetAfter => {
+                            let duration = delta + 1;
+                            args.extend([b"PX".to_vec(), duration.to_string().into_bytes()]);
+                            Some(m.now + duration)
+                        }
+                        SetAt => {
+                            let absolute = (m.now + delta).saturating_sub(5).max(1);
+                            args.extend([b"PXAT".to_vec(), absolute.to_string().into_bytes()]);
+                            Some(absolute)
+                        }
+                        SetKeep => {
+                            args.push(b"KEEPTTL".to_vec());
+                            m.slots[i].as_ref().and_then(|record| record.deadline)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if applied {
+                        if deadline.is_some_and(|deadline| deadline <= m.now) {
+                            m.slots[i] = None;
+                            m.immediate += 1;
+                        } else {
+                            m.slots[i] = Some(Record { bytes: data, deadline });
+                        }
+                    }
+                    let reply = execute(Frame::Array(args.into_iter().map(Frame::BulkString).collect()), &mut s);
+                    assert_eq!(reply, if applied { Frame::SimpleString("OK".into()) } else { Frame::NullBulkString });
                 }
                 Get => {
                     assert_eq!(s.get(key).map(|Value::String(v)| v), m.slots[i].as_ref().map(|r| &r.bytes));

@@ -2,9 +2,10 @@
 
 use std::vec::IntoIter;
 
-use super::{MAX_STRING_SIZE, storage_error, wrong_arity};
+use super::{MAX_STRING_SIZE, expiration::time_error, storage_error, wrong_arity};
 use crate::protocol::{Frame, bulk_array_size};
-use crate::storage::{StorageError, Store, Value};
+use crate::storage::expiration::{SetCondition, SetExpiry, TimeError};
+use crate::storage::{StorageError, Store, Value, parse_integer};
 
 pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
     let (Some(Frame::BulkString(key)), Some(Frame::BulkString(bytes))) = (args.next(), args.next())
@@ -16,26 +17,70 @@ pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
         return string_limit_error();
     }
 
-    // Only the suffix after key and value can contain a condition.
     let value = Value::String(bytes);
-    let written = match args.as_slice() {
-        [] => {
-            store.set(key, value);
-            true
-        }
-        [Frame::BulkString(option)] if option.eq_ignore_ascii_case(b"NX") => {
-            store.set_if_absent(key, value)
-        }
-        [Frame::BulkString(option)] if option.eq_ignore_ascii_case(b"XX") => {
-            store.set_if_present(key, value)
-        }
-        _ => return Frame::Error("ERR syntax error".into()),
-    };
-    if written {
-        Frame::SimpleString("OK".into())
-    } else {
-        Frame::NullBulkString
+    if args.len() == 0 {
+        store.set(key, value);
+        return Frame::SimpleString("OK".into());
     }
+    let (condition, expiry) = match set_options(args) {
+        Ok(options) => options,
+        Err(error) => return error,
+    };
+    match store.set_with_options(key, value, condition, expiry) {
+        Ok(true) => Frame::SimpleString("OK".into()),
+        Ok(false) => Frame::NullBulkString,
+        Err(error) => time_error("set", error),
+    }
+}
+
+fn set_options(mut args: IntoIter<Frame>) -> Result<(SetCondition, SetExpiry), Frame> {
+    let syntax_error = || Frame::Error("ERR syntax error".into());
+    let mut condition = SetCondition::Always;
+    let mut expiry = SetExpiry::Clear;
+    while let Some(option) = args.next() {
+        let Frame::BulkString(option) = option else {
+            return Err(syntax_error());
+        };
+        let nx = option.eq_ignore_ascii_case(b"NX");
+        if nx || option.eq_ignore_ascii_case(b"XX") {
+            if !matches!(condition, SetCondition::Always) {
+                return Err(syntax_error());
+            }
+            condition = if nx {
+                SetCondition::IfMissing
+            } else {
+                SetCondition::IfPresent
+            };
+            continue;
+        }
+        if !matches!(expiry, SetExpiry::Clear) {
+            return Err(syntax_error());
+        }
+        if option.eq_ignore_ascii_case(b"KEEPTTL") {
+            expiry = SetExpiry::Keep;
+            continue;
+        }
+
+        let seconds = option.eq_ignore_ascii_case(b"EX") || option.eq_ignore_ascii_case(b"EXAT");
+        let absolute = option.eq_ignore_ascii_case(b"EXAT") || option.eq_ignore_ascii_case(b"PXAT");
+        if !seconds && !absolute && !option.eq_ignore_ascii_case(b"PX") {
+            return Err(syntax_error());
+        }
+        let Some(Frame::BulkString(argument)) = args.next() else {
+            return Err(syntax_error());
+        };
+        let amount = parse_integer(&argument).map_err(storage_error)?;
+        let milliseconds = amount
+            .checked_mul(if seconds { 1000 } else { 1 })
+            .filter(|&ms| ms > 0)
+            .ok_or_else(|| time_error("set", TimeError::DeadlineOutOfRange))?;
+        expiry = if absolute {
+            SetExpiry::At(milliseconds)
+        } else {
+            SetExpiry::After(milliseconds)
+        };
+    }
+    Ok((condition, expiry))
 }
 
 pub(super) fn mset(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {

@@ -6,6 +6,7 @@ mod batches;
 mod expiration;
 mod info;
 mod integers;
+mod set_expiration;
 mod strings_and_size;
 
 fn bulk(bytes: &[u8]) -> Frame {
@@ -304,10 +305,10 @@ fn invalid_arities_and_set_options_preserve_the_previous_value() {
         &[b"SET", b"k", b"new", b"XX", b"NX"],
         &[b"SET", b"k", b"new", b"NX", b"NX"],
         &[b"SET", b"k", b"new", b"XX", b"XX"],
-        &[b"SET", b"k", b"new", b"EX", b"10"],
-        &[b"SET", b"k", b"new", b"PX", b"1000"],
+        &[b"SET", b"k", b"new", b"EX"],
+        &[b"SET", b"k", b"new", b"PX", b"1000", b"EX", b"10"],
         &[b"SET", b"k", b"new", b"GET"],
-        &[b"SET", b"k", b"new", b"KEEPTTL"],
+        &[b"SET", b"k", b"new", b"KEEPTTL", b"KEEPTTL"],
         &[b"SET", b"missing", b"v", b"UNKNOWN"],
         &[b"SET", b"k", b"new", b"\xff\r\n"],
     ] {

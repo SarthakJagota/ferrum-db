@@ -147,6 +147,10 @@ impl Accounting {
     pub(super) fn changed(&mut self, old: Bytes, new: Bytes) {
         self.values.remove(old);
         self.values.add(new);
+        self.wrote();
+    }
+
+    pub(super) fn wrote(&mut self) {
         self.writes = self.writes.saturating_add(1);
     }
 
@@ -162,12 +166,16 @@ impl Accounting {
         match cause {
             super::Removal::Explicit => self.deletions = self.deletions.saturating_add(1),
             super::Removal::Immediate | super::Removal::Lazy => {
-                self.expired = self.expired.saturating_add(1);
+                self.record_expiration();
                 if matches!(cause, super::Removal::Lazy) {
                     self.lazy = self.lazy.saturating_add(1);
                 }
             }
         }
+    }
+
+    pub(super) fn record_expiration(&mut self) {
+        self.expired = self.expired.saturating_add(1);
     }
 
     pub(super) fn cleared(&mut self, count: usize) {

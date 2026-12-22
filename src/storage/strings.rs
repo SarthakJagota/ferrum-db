@@ -68,7 +68,7 @@ impl Store {
         let value = Value::String(result.to_string().into_bytes());
         match slot {
             slot @ MapEntry::Vacant(_) => {
-                write_entry(slot, value, &mut self.accounting);
+                write_entry(slot, value, None, &mut self.accounting);
             }
             MapEntry::Occupied(mut slot) => {
                 // Arithmetic changes the payload, leaving the deadline intact.
@@ -104,7 +104,7 @@ impl Store {
         let len = match self.entries.entry(key) {
             slot @ MapEntry::Vacant(_) => {
                 let len = suffix.len();
-                write_entry(slot, Value::String(suffix), &mut self.accounting);
+                write_entry(slot, Value::String(suffix), None, &mut self.accounting);
                 len
             }
             MapEntry::Occupied(mut slot) => {

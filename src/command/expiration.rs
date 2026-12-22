@@ -108,16 +108,16 @@ impl ExpirationCommand {
     }
 
     fn time_error(&self, error: TimeError) -> Frame {
-        let message = match error {
-            TimeError::BeforeEpoch | TimeError::Overflow => {
-                "ERR expiration clock unavailable".into()
-            }
-            TimeError::DeadlineOutOfRange => {
-                format!("ERR invalid expire time in '{}' command", self.name())
-            }
-        };
-        Frame::Error(message)
+        time_error(self.name(), error)
     }
+}
+
+pub(super) fn time_error(command: &str, error: TimeError) -> Frame {
+    let message = match error {
+        TimeError::BeforeEpoch | TimeError::Overflow => "ERR expiration clock unavailable".into(),
+        TimeError::DeadlineOutOfRange => format!("ERR invalid expire time in '{command}' command"),
+    };
+    Frame::Error(message)
 }
 
 fn condition(options: &[Frame]) -> Result<ExpireCondition, Frame> {
