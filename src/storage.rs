@@ -48,7 +48,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 
+mod deadlines;
 pub(crate) mod expiration;
+use deadlines::DeadlineIndex;
 use expiration::{Clock, Removal};
 use std::num::NonZeroU64;
 mod stats;
@@ -74,6 +76,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Store {
     entries: HashMap<Vec<u8>, Entry>,
+    deadlines: DeadlineIndex,
     accounting: Accounting,
     clock: Clock,
 }
@@ -85,18 +88,19 @@ fn write_entry(
     value: Value,
     expires_at: Option<NonZeroU64>,
     accounting: &mut Accounting,
+    deadlines: &mut DeadlineIndex,
 ) -> Option<Value> {
-    accounting.volatile += usize::from(expires_at.is_some());
     match slot {
         MapEntry::Vacant(slot) => {
             let stored = slot.insert_entry(Entry { value, expires_at });
+            deadlines.replace(stored.key(), None, expires_at);
             accounting.inserted(stored.key(), &stored.get().value);
             None
         }
         MapEntry::Occupied(mut slot) => {
             // The original key buffer remains owned by this slot.
             let old = slot.insert(Entry { value, expires_at });
-            accounting.volatile -= usize::from(old.expires_at.is_some());
+            deadlines.replace(slot.key(), old.expires_at, expires_at);
             accounting.replaced(&old.value, &slot.get().value);
             Some(old.value)
         }
@@ -112,7 +116,13 @@ impl Store {
     /// Insert a value, returning the previous value if the key was present.
     pub fn set(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
         self.expire_if_needed(&key, self.operation_time());
-        let old = write_entry(self.entries.entry(key), value, None, &mut self.accounting);
+        let old = write_entry(
+            self.entries.entry(key),
+            value,
+            None,
+            &mut self.accounting,
+            &mut self.deadlines,
+        );
         self.accounting.observe_peak();
         old
     }
@@ -125,7 +135,7 @@ impl Store {
             self.accounting.rejected();
             return false;
         }
-        write_entry(slot, value, None, &mut self.accounting);
+        write_entry(slot, value, None, &mut self.accounting, &mut self.deadlines);
         self.accounting.observe_peak();
         true
     }
@@ -137,7 +147,7 @@ impl Store {
             self.accounting.rejected();
             return false;
         };
-        self.accounting.volatile -= usize::from(entry.expires_at.take().is_some());
+        self.deadlines.replace(&key, entry.expires_at.take(), None);
         self.accounting.replaced(&entry.value, &value);
         entry.value = value;
         self.accounting.observe_peak();
@@ -162,7 +172,13 @@ impl Store {
         let now = self.operation_time();
         for (key, value) in pairs {
             self.expire_if_needed(&key, now);
-            write_entry(self.entries.entry(key), value, None, &mut self.accounting);
+            write_entry(
+                self.entries.entry(key),
+                value,
+                None,
+                &mut self.accounting,
+                &mut self.deadlines,
+            );
         }
         self.accounting.observe_peak();
     }
@@ -199,7 +215,7 @@ impl Store {
     }
 
     fn delete_at(&mut self, key: &[u8], now: Option<u64>) -> Option<Value> {
-        let (stored_key, entry) = self.entries.remove_entry(key)?;
+        let (stored_key, entry) = self.remove_indexed_entry(key)?;
         let expired = now.is_some_and(|t| entry.due(t));
         let cause = if expired {
             Removal::Lazy
@@ -208,6 +224,14 @@ impl Store {
         };
         self.accounting.removed(&stored_key, &entry, cause);
         (!expired).then_some(entry.value)
+    }
+
+    fn remove_indexed_entry(&mut self, key: &[u8]) -> Option<(Vec<u8>, Entry)> {
+        let (stored_key, entry) = self.entries.remove_entry(key)?;
+        if let Some(deadline) = entry.expires_at {
+            self.deadlines.remove(&stored_key, deadline);
+        }
+        Some((stored_key, entry))
     }
 
     /// Check whether this exact byte sequence is a key.
@@ -229,6 +253,7 @@ impl Store {
     pub fn clear(&mut self) {
         let count = self.entries.len();
         self.entries.clear();
+        self.deadlines = DeadlineIndex::default();
         self.accounting.cleared(count);
     }
 }

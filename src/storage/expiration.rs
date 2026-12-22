@@ -1,5 +1,5 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
-use super::stats::Accounting;
+use super::deadlines::DeadlineIndex;
 use super::{Entry, Store, Value, write_entry};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -105,16 +105,21 @@ impl ExpireCondition {
     }
 }
 
-fn update_deadline(entry: &mut Entry, accounting: &mut Accounting, deadline: Option<NonZeroU64>) {
-    accounting.volatile -= usize::from(entry.expires_at.is_some());
+fn update_deadline(
+    entry: &mut Entry,
+    key: &[u8],
+    deadlines: &mut DeadlineIndex,
+    deadline: Option<NonZeroU64>,
+) {
+    deadlines.replace(key, entry.expires_at, deadline);
     entry.expires_at = deadline;
-    accounting.volatile += usize::from(deadline.is_some());
 }
 
 pub(super) enum Removal {
     Explicit,
     Immediate,
     Lazy,
+    Active,
 }
 
 impl Entry {
@@ -134,11 +139,46 @@ impl Entry {
 }
 
 impl Store {
+    pub(crate) fn has_deadlines(&self) -> bool {
+        self.deadlines.len != 0
+    }
+
+    /// A scheduled cycle samples the clock once. Only due entries count
+    /// against the budget. A clock error leaves the index and records intact.
+    pub(crate) fn expire_due(&mut self, budget: usize) -> Result<usize, TimeError> {
+        if budget == 0 || !self.has_deadlines() {
+            return Ok(0);
+        }
+        let now = match self.clock.now() {
+            Ok(now) => now,
+            Err(error) => {
+                self.accounting.expiration_clock_errors =
+                    self.accounting.expiration_clock_errors.saturating_add(1);
+                return Err(error);
+            }
+        };
+        self.accounting.expiration_cycles = self.accounting.expiration_cycles.saturating_add(1);
+        let mut removed = 0;
+        while removed < budget {
+            let Some((deadline, key)) = self.deadlines.pop_due(now) else {
+                break;
+            };
+            let (stored, entry) = self
+                .entries
+                .remove_entry(key.as_slice())
+                .expect("indexed key is missing");
+            assert_eq!(entry.expires_at, Some(deadline));
+            self.accounting.removed(&stored, &entry, Removal::Active);
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     // Every keyed operation samples at most once. With no deadlines there is
     // nothing to check. An invalid wall clock defers cleanup on infallible
     // value operations rather than substituting a destructive timestamp.
     pub(super) fn operation_time(&self) -> Option<u64> {
-        if self.accounting.volatile == 0 {
+        if !self.has_deadlines() {
             return None;
         }
         self.clock.now().ok()
@@ -153,7 +193,7 @@ impl Store {
     }
 
     fn reclaim(&mut self, key: &[u8], cause: Removal) -> bool {
-        if let Some((stored, entry)) = self.entries.remove_entry(key) {
+        if let Some((stored, entry)) = self.remove_indexed_entry(key) {
             self.accounting.removed(&stored, &entry, cause);
             true
         } else {
@@ -198,7 +238,7 @@ impl Store {
                 (Some(now), NonZeroU64::new(deadline as u64))
             }
             SetExpiry::Clear | SetExpiry::Keep => {
-                let has_deadline = self.accounting.volatile != 0
+                let has_deadline = self.has_deadlines()
                     && self
                         .entries
                         .get(key.as_slice())
@@ -240,6 +280,7 @@ impl Store {
             value,
             expires_at,
             &mut self.accounting,
+            &mut self.deadlines,
         );
         self.accounting.observe_peak();
         Ok(true)
@@ -280,7 +321,7 @@ impl Store {
         if proposed.is_none() {
             self.reclaim(key, Removal::Immediate);
         } else {
-            update_deadline(entry, &mut self.accounting, proposed);
+            update_deadline(entry, key, &mut self.deadlines, proposed);
         }
         Ok(true)
     }
@@ -294,7 +335,7 @@ impl Store {
         if entry.expires_at.is_none() {
             return Ok(false);
         }
-        update_deadline(entry, &mut self.accounting, None);
+        update_deadline(entry, key, &mut self.deadlines, None);
         Ok(true)
     }
 
@@ -316,11 +357,13 @@ impl Store {
         }
         // Zero is already due at every valid Unix timestamp.
         let next = deadline.and_then(NonZeroU64::new);
-        update_deadline(entry, &mut self.accounting, next);
+        update_deadline(entry, key, &mut self.deadlines, next);
         Ok(entry.lifetime(now))
     }
 }
 
+#[cfg(test)]
+mod active_tests;
 #[cfg(test)]
 mod properties;
 #[cfg(test)]

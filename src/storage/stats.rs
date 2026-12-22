@@ -17,6 +17,17 @@ pub struct StorageStats {
     pub expired_keys: u64,
     /// Deadline removals caused by a later keyed access.
     pub lazy_expirations: u64,
+    /// Deadline removals performed by scheduled maintenance.
+    pub active_expirations: u64,
+    /// Scheduled cycles that sampled a clock with a nonempty index.
+    pub expiration_cycles: u64,
+    /// Scheduled cycles skipped because the wall clock was unavailable.
+    pub expiration_clock_errors: u64,
+    /// Current index entries. Each stored volatile key has one.
+    pub expiration_index_entries: usize,
+    /// Retained allocation capacity of the index's duplicate key buffers.
+    /// Excludes tree nodes, allocator overhead and the primary key buffers.
+    pub expiration_index_key_capacity_bytes: usize,
     /// Sum of stored key lengths in bytes.
     pub key_bytes: usize,
     /// Sum of stored payload lengths in bytes.
@@ -67,9 +78,14 @@ impl Store {
         let a = &self.accounting;
         StorageStats {
             key_count: self.entries.len(),
-            volatile_keys: a.volatile,
+            volatile_keys: self.deadlines.len,
             expired_keys: a.expired,
             lazy_expirations: a.lazy,
+            active_expirations: a.active,
+            expiration_cycles: a.expiration_cycles,
+            expiration_clock_errors: a.expiration_clock_errors,
+            expiration_index_entries: self.deadlines.len,
+            expiration_index_key_capacity_bytes: self.deadlines.key_capacity,
             map_capacity: self.entries.capacity(),
             key_bytes: a.keys.len,
             value_bytes: a.values.len,
@@ -92,9 +108,11 @@ pub(super) struct Accounting {
     keys: Bytes,
     values: Bytes,
     peak: usize,
-    pub(super) volatile: usize,
     expired: u64,
     lazy: u64,
+    active: u64,
+    pub(super) expiration_cycles: u64,
+    pub(super) expiration_clock_errors: u64,
     writes: u64,
     deletions: u64,
     rejected: u64,
@@ -162,14 +180,16 @@ impl Accounting {
     pub(super) fn removed(&mut self, key: &Vec<u8>, entry: &super::Entry, cause: super::Removal) {
         self.keys.remove(Bytes::of(key));
         self.values.remove(entry.value.usage());
-        self.volatile -= usize::from(entry.expires_at.is_some());
         match cause {
             super::Removal::Explicit => self.deletions = self.deletions.saturating_add(1),
-            super::Removal::Immediate | super::Removal::Lazy => {
+            super::Removal::Immediate => self.record_expiration(),
+            super::Removal::Lazy => {
                 self.record_expiration();
-                if matches!(cause, super::Removal::Lazy) {
-                    self.lazy = self.lazy.saturating_add(1);
-                }
+                self.lazy = self.lazy.saturating_add(1);
+            }
+            super::Removal::Active => {
+                self.record_expiration();
+                self.active = self.active.saturating_add(1);
             }
         }
     }
@@ -179,7 +199,6 @@ impl Accounting {
     }
 
     pub(super) fn cleared(&mut self, count: usize) {
-        self.volatile = 0;
         self.keys = Bytes::default();
         self.values = Bytes::default();
         self.deletions = self.deletions.saturating_add(count as u64);

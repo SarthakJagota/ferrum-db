@@ -31,6 +31,8 @@ struct Model {
     now: u64,
     lazy: u64,
     immediate: u64,
+    active: u64,
+    cycles: u64,
     deleted: u64,
     peak: usize,
 }
@@ -54,13 +56,14 @@ enum Op {
     Assign,
     Remove,
     Advance,
+    Active,
 }
 
 fn operation() -> impl Strategy<Value = Op> {
     use Op::*;
     proptest::sample::select(vec![
         Set, SetAfter, SetAt, SetKeep, Nx, Xx, Get, Delete, Exists, Mget, Mset, Append, Add,
-        Subtract, Assign, Assign, Assign, Remove, Advance, Advance,
+        Subtract, Assign, Assign, Assign, Remove, Advance, Advance, Active, Active,
     ])
 }
 
@@ -130,7 +133,33 @@ impl Model {
         assert_eq!(stats.value_bytes, value_bytes);
         assert_eq!(stats.peak_dataset_bytes, self.peak);
         assert_eq!(stats.lazy_expirations, self.lazy);
-        assert_eq!(stats.expired_keys, self.lazy + self.immediate);
+        assert_eq!(stats.active_expirations, self.active);
+        assert_eq!(stats.expiration_cycles, self.cycles);
+        assert_eq!(stats.expired_keys, self.lazy + self.immediate + self.active);
+        let mut expected_index: Vec<_> = self
+            .slots
+            .iter()
+            .zip(KEYS)
+            .filter_map(|(record, key)| record.as_ref()?.deadline.map(|deadline| (deadline, key)))
+            .collect();
+        expected_index.sort_unstable();
+        assert_eq!(
+            store
+                .deadlines
+                .records()
+                .map(|(d, k)| (d.get(), k.as_slice()))
+                .collect::<Vec<_>>(),
+            expected_index
+        );
+        assert_eq!(stats.expiration_index_entries, expected_index.len());
+        assert_eq!(
+            stats.expiration_index_key_capacity_bytes,
+            store
+                .deadlines
+                .records()
+                .map(|(_, k)| k.capacity())
+                .sum::<usize>()
+        );
         assert_eq!(stats.successful_deletions, self.deleted);
         assert_eq!(
             stats.key_capacity_bytes,
@@ -169,13 +198,33 @@ proptest! {
         for (op, i, j, delta, amount, data) in steps {
             let key = KEYS[i];
             let batch = [key, KEYS[j], key];
-            if !matches!(op, Advance) { m.touch(i); }
+            if !matches!(op, Advance | Active) { m.touch(i); }
             if matches!(op, Delete | Exists | Mget | Mset) { m.touch(j); }
             let present = m.slots[i].is_some();
             match op {
                 Advance => {
                     m.now += delta;
                     clock.store(m.now, Relaxed);
+                }
+                Active => {
+                    let mut due = Vec::new();
+                    let mut indexed = false;
+                    for (index, record) in m.slots.iter().enumerate() {
+                        if let Some(deadline) = record.as_ref().and_then(|r| r.deadline) {
+                            indexed = true;
+                            if deadline <= m.now {
+                                due.push((deadline, KEYS[index], index));
+                            }
+                        }
+                    }
+                    m.cycles += u64::from(indexed && j > 0);
+                    due.sort_unstable();
+                    let count = due.len().min(j);
+                    for (_, _, index) in due.into_iter().take(j) {
+                        m.slots[index] = None;
+                    }
+                    m.active += count as u64;
+                    assert_eq!(s.expire_due(j), Ok(count));
                 }
                 Assign | Remove => {
                     let expiry = if matches!(op, Remove) { Expiry::Remove } else { Expiry::After(delta) };
