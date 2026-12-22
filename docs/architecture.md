@@ -1,5 +1,9 @@
 # FerrumDB architecture
 
+## Phase 7A internal expiration
+
+Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Public expiration commands and active cleanup remain future work.
+
 ## Phase 6E bounded server lifecycle
 
 The executable binds a [Server](../src/server.rs) from one validated configuration. The listener owns a [bounded set of worker handles](../src/server/workers.rs). It accepts nonblocking sockets and waits on a condition variable when no connection is pending. Each admitted connection moves a [permit](../src/lifecycle.rs) into its worker. The listener can read lifecycle state without touching either database engine. INFO takes one small copy of the connection counters. The default engine is still mutex.
@@ -86,7 +90,9 @@ The public `command::execute(request, &mut store)` remains available. Direct cal
 | `ferrumdb_command_errors` | Complete requests returning a command error frame. Includes invalid arity, shape, command name, numeric input and policy violations. |
 | `ferrumdb_protocol_errors` | One event on a terminal decoder error or EOF with a partial frame. These inputs never enter the command counters. Clean disconnects, accept failures and socket I/O failures do not count. |
 | `ferrumdb_successful_writes` | Applied key writes, including each MSET pair, identical overwrites, zero arithmetic adjustments and empty appends. |
-| `ferrumdb_successful_deletions` | Keys actually removed. A second DEL of an absent key adds zero. |
+| `ferrumdb_successful_deletions` | Explicit removals of live keys. A second DEL of an absent key adds zero. |
+| `expired_keys`, `ferrumdb_lazy_expirations` | Total deadline removals and the subset reclaimed by a later keyed operation. |
+| `ferrumdb_volatile_keys`, `ferrumdb_persistent_keys` | Physical records with and without a deadline, respectively. |
 | `ferrumdb_successful_mutations` | Saturating sum of successful writes and deletions. This counts key-level events. A single command can cause many events. |
 | `ferrumdb_failed_mutations` | Storage operations that returned a storage error, such as overflow or nonnumeric stored bytes. Validation failures before storage leave it unchanged. |
 | `ferrumdb_rejected_conditional_writes` | SET NX or XX where the precondition was false. These return a null bulk and count as successful command executions. |
@@ -99,7 +105,7 @@ For example, `INCR k` on `abc` adds a command error and a failed mutation. `INCR
 
 The [formatter](../src/command/info.rs) matches the bulk section arguments as ASCII case-insensitive byte slices. The dispatcher checks every argument type first, even after an ALL selector. Four flags record the union of requested sections. Unknown names, including binary data, never appear in the result. No arguments, DEFAULT, ALL and EVERYTHING all select the four available sections. Unsupported-only requests produce `$0\r\n\r\n`.
 
-The network output order is Server, Clients, Memory, Stats and Keyspace. Standalone dispatch omits Clients because it has no live listener. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 shows the distinct key count and zero expiration metrics. There is no TTL implementation.
+The network output order is Server, Clients, Memory, Stats and Keyspace. Standalone dispatch omits Clients because it has no live listener. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 reports physical keys and stored deadlines. Unvisited due records still count. `avg_ttl=0` appears only without deadlines. INFO STATS distinguishes expired and lazy removals from explicit client mutations.
 
 `std::fmt::Write` appends fields into one String. `into_bytes` transfers that allocation into the bulk frame. The encoder then writes the response to its reusable connection buffer. Selection costs O(S) for S section arguments. Request decoding also processes the incoming bytes. Formatting costs O(B) time and space for B report bytes. The fixed field set and bounded numeric widths bound B independently of stored keys, payload lengths and repeated selectors. The storage snapshot and key count take O(1) time and space. No keys or payloads are traversed.
 
@@ -134,9 +140,9 @@ The [dispatcher](../src/command.rs) continues to accept an owned request and one
 | --- | --- | --- |
 | [APPEND](https://redis.io/docs/latest/commands/append/) `key value` | `strlen` followed by `append` on acceptance | Return the new byte length. A missing key starts empty. An empty suffix still creates a missing key and records one write. |
 | [STRLEN](https://redis.io/docs/latest/commands/strlen/) `key` | `strlen` | Return the stored length in bytes, including embedded NUL and CRLF. Both missing and empty return zero. UTF-8 `é` contributes two bytes and `🦀` contributes four. |
-| [DBSIZE](https://redis.io/docs/latest/commands/dbsize/) | `len` | Read the number of distinct keys. Replacing a value, repeated MSET keys and failed conditions cannot inflate this count. |
+| [DBSIZE](https://redis.io/docs/latest/commands/dbsize/) | `len` | Read the number of physically stored keys. Replacing a value, repeated MSET keys and failed conditions cannot inflate this count. |
 
-A new counter and an empty append to different missing keys increase DBSIZE by two. Deleting one of those keys twice reduces the count by one. `STRLEN` and `DBSIZE` leave storage statistics untouched. A wrong argument count returns a bounded error such as `-ERR wrong number of arguments for 'append' command\r\n`. A non-bulk argument retains the standard type error.
+A new counter and an empty append to different missing keys increase DBSIZE by two. Deleting one of those keys twice reduces the count by one. `DBSIZE` leaves statistics untouched. `STRLEN` can reclaim a due record. A wrong argument count returns a bounded error such as `-ERR wrong number of arguments for 'append' command\r\n`. A non-bulk argument retains the standard type error.
 
 ### Enforcing a stored value limit
 
@@ -152,11 +158,11 @@ A new counter and an empty append to different missing keys increase DBSIZE by t
 
 1. SET checks the incoming value before evaluating NX or XX. A rejected size never records a conditional rejection. MSET checks each value while preparing pairs, even if a later pair would replace it. One invalid pair discards the pending batch. These checks also cover callers that construct frames directly.
 2. APPEND borrows the key to read the existing length, then uses `checked_add` with the suffix length. Overflow and results above 16,777,216 bytes return `-ERR string exceeds configured limit\r\n`. Exactly that length succeeds. Integer commands format at most 20 bytes, so their results always fit.
-3. A rejected append returns before opening a mutable map entry or reserving space for the combined payload. The decoded input buffers already exist. The stored bytes, key count, logical size, vector capacities, peak, map capacity and mutation counters stay unchanged. The [standalone storage methods](#arithmetic-and-append) retain their original behavior, including the vector length check.
+3. A rejected append returns before opening a mutable map entry or reserving space for the combined payload. The decoded input buffers already exist. A live record and its deadline stay unchanged. An expired record may already have been reclaimed. The [standalone storage methods](#arithmetic-and-append) retain their original behavior, including the vector length check.
 
 ### Ownership, atomicity and allocation
 
-The length lookup and append run in the same synchronous handler under one exclusive store borrow. A valid append costs two key lookups. This keeps the size policy in the command layer and reuses the storage implementation. No other command runs between these calls. The worker holds the server mutex through both operations, including the 16 MiB check. It releases the mutex before encoding the result. There is no durability or retry protection.
+The command supplies the size check to `append_if`. The length check and append share one expiration observation and exclusive borrow. A valid append uses a length lookup and an entry lookup, plus a deadline check when there are volatile keys. Both engines finish the operation before encoding the result.
 
 For a missing key, the storage entry takes the owned key and suffix vectors. For an existing key, the stored key keeps its allocation. Storage copies suffix bytes into the value vector, reusing spare capacity when available. Growth can allocate a new buffer and move the old payload. Validation never clones the existing bytes. A successful append updates length and actual capacity deltas, observes the completed logical peak and counts one applied write, including empty appends.
 
@@ -283,7 +289,7 @@ For DEL, EXISTS and MGET, the dispatcher builds a temporary vector of borrowed b
 
 The borrow ends before encoding and socket I/O. A GET hit pays O(value length) for its owned response, then the encoder writes the payload into the reusable output buffer. At that point the stored value, response and encoded bytes can coexist. A future borrowed encoding path could avoid the intermediate clone if it finishes before blocking I/O. The [Phase 4D measurements](benchmarks.md) distinguish borrowed lookups from explicit copies. They exclude networking.
 
-SET, MSET, APPEND, DEL and integer operations update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts actual removals. GET, MGET, EXISTS, STRLEN, DBSIZE, PING and ECHO preserve statistics. Syntax errors never reach the conditional storage methods.
+SET, MSET, APPEND, DEL and integer operations update the [accounting fields](#phase-4c-memory-accounting) through the existing storage API. DEL counts live removals. GET, MGET, EXISTS and STRLEN may reclaim expired records. DBSIZE, PING and ECHO leave storage statistics unchanged. Syntax errors never reach the conditional storage methods.
 
 ### Ordering and failures
 
@@ -291,7 +297,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no persistence, TTL, eviction or enforced dataset memory budget. SET supports only NX and XX options.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no persistence, public TTL command, eviction or enforced dataset memory budget. SET supports only NX and XX options.
 
 ### Verification
 
@@ -312,7 +318,9 @@ Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public 
 
 | Field or method | Definition |
 | --- | --- |
-| `key_count` | Distinct entries from `HashMap::len()`. |
+| `key_count` | Physical entries from `HashMap::len()`, including due records until removal. |
+| `volatile_keys`, `persistent_keys()` | Stored records with deadlines, and the remaining records without deadlines. |
+| `expired_keys`, `lazy_expirations` | Deadline removals and the subset due to later accesses. |
 | `map_capacity` | Current `HashMap::capacity()` in entries. The difference from `key_count` is spare entry capacity, with no byte conversion. |
 | `key_bytes`, `value_bytes` | Sums of lengths of stored key and payload vectors respectively, including zero-length buffers. |
 | `dataset_bytes()` | `key_bytes + value_bytes`. |
@@ -321,7 +329,7 @@ Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public 
 | `buffer_capacity_bytes()` | `key_capacity_bytes + value_capacity_bytes`. |
 | `spare_capacity_bytes()` | `buffer_capacity_bytes() - dataset_bytes()`, the unused space in the owned byte vectors. |
 | `successful_writes` | Applied key writes, including identical replacements, zero deltas, empty appends and duplicate pairs in `mset`. |
-| `successful_deletions` | Number of keys actually removed, including via `delete_many` and `clear`. |
+| `successful_deletions` | Explicit removals, including via `delete_many` and `clear`. Expiration is counted separately. |
 | `rejected_conditional_writes` | Number of NX and XX requests whose conditions failed. |
 | `failed_mutations` | Number of returned `StorageError` results, including invalid integers and arithmetic or append length overflow. |
 
@@ -333,13 +341,13 @@ Byte totals use `usize`. Each live, nonzero-capacity byte vector owns a disjoint
 | --- | --- |
 | New key | `write_entry` inserts through a [vacant slot](https://doc.rust-lang.org/std/collections/hash_map/struct.VacantEntry.html#method.insert_entry) and reads the installed key and value. Add both lengths and capacities, then count one write. |
 | Overwrite | An [occupied slot](https://doc.rust-lang.org/std/collections/hash_map/struct.OccupiedEntry.html#method.insert) retains the original key. Replace only the value contribution. A discarded equal key can have a very different capacity. |
-| Conditional write | NX uses the vacant path. XX mutates the existing value via `get_mut`. A rejection counts once and leaves all retained byte totals and the peak unchanged. |
+| Conditional write | NX uses the vacant path. XX mutates the existing value via `get_mut`. A rejection counts once and preserves live entries. Expiration can reduce retained bytes before evaluating the condition. |
 | `mset` | Each pair takes the same per-key path. Sample the peak once after the loop. An intermediate oversized value later replaced in that batch cannot raise the historical peak. |
 | Counters | Validate syntax and compute the checked result before writing. Measure the formatted decimal vector, including its actual capacity. Wrappers delegate the write or failure count to one helper. |
 | `append` | Move a missing key's suffix into storage. For an existing key, check length, capture the old length and capacity, extend, then capture both again. No growth factor is assumed. |
 | `delete` and `delete_many` | [remove_entry](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.remove_entry) returns the exact stored key and payload. Subtract both and count one deletion per hit. Missing and already removed keys contribute nothing. |
 | `clear` | Capture the previous length, clear the map, reset the four live byte sums and add that length to deletions. Preserve peak and all prior events. Map capacity can remain allocated. |
-| Errors and reads | A returned error increments only failures. Reads, including `mget`, `exists` and `stats`, leave every counter unchanged. |
+| Errors and reads | A storage error increments failures. Keyed reads and rejected writes can reclaim due records. `stats` never triggers cleanup. |
 
 A failed operation can still affect table capacity, so each snapshot queries the map directly. Returned old or removed values stop contributing as soon as ownership leaves the store, even when the caller retains them. The snapshot never counts transient input pairs or lookup buffers.
 
@@ -405,7 +413,7 @@ K is the key byte length, B the number of batch positions, H the sum of their ke
 
 ### Data model and ownership
 
-`Store::new()` and `Store::default()` create an empty `HashMap<Vec<u8>, Entry>` using the standard hasher. The private `Entry` owns one `Value`. Its only current variant, `Value::String(Vec<u8>)`, stores bytes without text conversion. Both keys and values can be empty, contain delimiters or hold invalid UTF-8. Key comparisons include every byte and distinguish case.
+`Store::new()` and `Store::default()` create an empty `HashMap<Vec<u8>, Entry>` using the standard hasher. The private `Entry` owns one `Value` and one `Option<NonZeroU64>` deadline. Its only current variant, `Value::String(Vec<u8>)`, stores bytes without text conversion. Both keys and values can be empty, contain delimiters or hold invalid UTF-8. Key comparisons include every byte and distinguish case.
 
 | Operation | Ownership and result |
 | --- | --- |
@@ -416,7 +424,7 @@ K is the key byte length, B the number of batch positions, H the sum of their ke
 | `len()` and `is_empty()` | Report the logical number of keys and whether it is zero. |
 | `clear()` | Drops every entry and retains the map allocation for reuse. |
 
-See the [compiling storage example](../README.md#use-the-storage-library). The effective signature of `get` is `fn get<'a>(&'a self, key: &[u8]) -> Option<&'a Value>`. The slice may expire before the result. The store must remain alive, and Rust prevents a mutable borrow of the store while the returned reference is still in use. Replaced and removed values can outlive the store.
+See the [compiling storage example](../README.md#use-the-storage-library). The effective signature of `get` is `fn get<'a>(&'a mut self, key: &[u8]) -> Option<&'a Value>`. The slice may expire before the result. The store must remain alive, and Rust prevents a mutable borrow of the store while the returned reference is still in use. Replaced and removed values can outlive the store.
 
 ### Lookup and cost
 
@@ -438,7 +446,7 @@ These lookup estimates assume ordinary collision rates. A single operation can c
 
 Memory includes table capacity, bookkeeping, key and value descriptors, and each vector's allocated capacity including spare bytes. Old and new payloads may coexist during replacement. Dropping an owned byte vector releases its buffer to the allocator. [Removing entries or clearing the map](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.clear) does not imply that the table shrinks or that the operating system reclaims memory immediately. Dropping the store also releases its table.
 
-There is no store-level size limit, persistence or synchronization. The command layer enforces its own [value limit](#enforcing-a-stored-value-limit) independently of decoder limits. The command layer borrows the store for each request. New data types can extend `Value`, and expiry or eviction metadata can be added to `Entry` independently.
+There is no store-level size limit, persistence or synchronization. The command layer enforces its own [value limit](#enforcing-a-stored-value-limit) independently of decoder limits. The command layer borrows the store for each request. New data types can extend `Value`, and eviction metadata could join the existing deadline in `Entry`.
 
 ### Storage verification
 

@@ -24,7 +24,7 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 | `DECRBY key decrement` | Integer result | Signed decimal operand | Rejects the minimum signed operand before storage access | Passed negative decrement. Rust tests cover the minimum |
 | `APPEND key value` | Integer byte length | Empty suffix allowed | Rejects a resulting string over 16 MiB | Passed binary append |
 | `STRLEN key` | Integer byte length | — | Missing and empty both return zero | Passed multibyte UTF-8 |
-| `DBSIZE` | Integer distinct key count | — | db0 only. No SELECT | Passed populated and empty counts |
+| `DBSIZE` | Integer physical key count | — | db0 only. No SELECT | Passed populated and empty counts |
 | `INFO [section ...]` | Bulk text with CRLF delimiters | SERVER, CLIENTS, MEMORY, STATS, KEYSPACE, DEFAULT, ALL, EVERYTHING, multiple selectors | Five sections only. Unknown names ignored. No fabricated Redis version or process memory fields | Passed parsed values, filters, aliases, empty and populated keyspace |
 
 ## Protocol and limits
@@ -34,8 +34,8 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - Incoming bulk strings are capped at 16 MiB and complete requests at 32 MiB. The [decoder limits](architecture.md#decoder-limits) also bound lines, arrays, nesting and node count.
 - The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
-- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. Expiration fields are always zero. [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
-- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, expiration, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Unvisited expired records remain in DBSIZE and INFO until cleanup. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`. See [internal expiration](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, public expiration commands, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
 
 ## Client limits and local shutdown
 

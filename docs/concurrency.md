@@ -1,5 +1,11 @@
 # How FerrumDB serves concurrent clients
 
+## Command time and lazy cleanup
+
+The [expiration clock](expiration.md) belongs to the store. Keyed operations sample it only when deadlines exist. The mutex worker has already acquired the guard and the dedicated owner has already dequeued the request. Queue and lock wait time therefore count toward expiration. One sample covers all keys, conditions, length checks and dependent changes in that command. Separate commands in a pipeline can cross a deadline.
+
+A GET can free an expired entry. Both engines already provide exclusive access, so this requires no extra lock. MGET reclaims due records before borrowing survivors. The returned frame owns its bytes before another command can mutate the map. DBSIZE and INFO report physical counts without a sweep. Key expiration does not affect socket timeouts, drain deadlines or worker shutdown.
+
 ## Connection management
 
 [Phase 6E](server-lifecycle.md) limits live workers to 128 by default. Only the listener owns the worker registry. RAII permits and a short lifecycle mutex protect admission and consistent client snapshots independently of the database. Both engines observe the same shutdown boundary.

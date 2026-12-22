@@ -2,7 +2,9 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 6E** adds [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+**Phase 7A** adds [internal expiration metadata and lazy cleanup](docs/expiration.md). Public expiration commands and SET time options remain unavailable. Run `cargo test --lib expiration_demo -- --nocapture` to see the deadline boundary without sleeping.
+
+Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server supports sixteen commands and listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
 ## How concurrent clients share data
 
@@ -55,8 +57,8 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | `SERVER` | FerrumDB package version, monotonic uptime, TCP port, pointer width and OS |
 | `CLIENTS` | Active, maximum and peak clients, admissions, rejections, closures and timeouts |
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
-| `STATS` | Accepted connections, processed commands, outcomes, protocol errors and storage mutation counters |
-| `KEYSPACE` | A `db0` row only when the database contains keys. Expiration counts are zero. |
+| `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, expired records reclaimed, lazy removals and stored volatile and persistent counts |
+| `KEYSPACE` | A `db0` row only when the database contains keys. `keys` and `expires` count physical records and stored deadlines. Unvisited expired records remain included. |
 
 `INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all five supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
 
@@ -81,7 +83,7 @@ INFO reads a constant-time storage snapshot. Work scales with the section argume
 
 ### Strings and database size
 
-`APPEND key value` concatenates raw bytes. A missing key takes the supplied value, even when it is empty. Appending an empty suffix to an existing string preserves its bytes. Every successful append counts as one write. `STRLEN key` returns the byte length. An empty string and a missing key both return zero, and only the empty string contributes to `DBSIZE`. Both reads preserve all statistics.
+`APPEND key value` concatenates raw bytes. A missing key takes the supplied value, even when it is empty. Appending an empty suffix to an existing string preserves its bytes. Every successful append counts as one write. `STRLEN key` returns the byte length. An empty string and a missing key both return zero, and only the empty string contributes to `DBSIZE`. STRLEN may reclaim a due key. DBSIZE reads only the physical count.
 
 Try these operations on a fresh database. Quotation marks below delimit the example payloads.
 
@@ -96,7 +98,7 @@ Try these operations on a fresh database. Quotation marks below delimit the exam
 | `APPEND empty ""` | `0` |
 | `DBSIZE` | `3` |
 
-DBSIZE counts distinct keys in O(1) time. STRLEN reads the vector length after a key lookup. APPEND can reuse spare capacity or allocate a larger buffer and copy the existing payload. The worker holds the same lock through size validation and the write. See [ownership and costs](docs/architecture.md#phase-5d-strings-and-database-size).
+DBSIZE counts physically stored keys in O(1) time. STRLEN reads the vector length after a key lookup. APPEND can reuse spare capacity or allocate a larger buffer and copy the existing payload. Both engines serialize size validation and the write together. See [ownership and costs](docs/architecture.md#phase-5d-strings-and-database-size).
 
 ### String size policy
 
@@ -180,7 +182,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Network INCR, DECR, INCRBY and DECRBY with checked signed arithmetic
 - [x] Network APPEND, STRLEN and DBSIZE with a per-string size limit
 - [ ] Add further Redis data structures
-- [ ] Per-key TTL and automatic expiration
+- [x] Internal millisecond deadlines and lazy key expiration
+- [ ] Public expiration commands and bounded active cleanup
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
 - [ ] Primary-replica replication
@@ -211,7 +214,7 @@ fn main() {
 
 `set` takes ownership of the key and value. A new key returns `None`. Replacing a value returns the old one without increasing `len()`. `get` borrows a value from the store. `delete` transfers the removed value to the caller. A missing key returns `None` even when other keys hold empty strings. `contains_key` checks membership, `is_empty` checks for zero keys and `clear` drops all entries while retaining map capacity.
 
-Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. The store has no configured memory limit, expiration, eviction or persistence.
+Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. Keyed reads require `&mut Store` for lazy removal. The store has no configured memory limit, eviction or persistence.
 
 ### Extended storage operations
 
@@ -280,10 +283,10 @@ fn main() {
 | `key_capacity_bytes`, `value_capacity_bytes`, `buffer_capacity_bytes()` | Actual stored vector capacities and their sum in bytes. |
 | `spare_capacity_bytes()` | Combined buffer capacity minus logical bytes. |
 | `peak_dataset_bytes` | Largest logical size after a completed public operation, including only the final state of each `mset`. |
-| `successful_writes`, `successful_deletions` | Applied key writes and keys actually removed. Identical overwrites, empty appends and every `mset` pair count as writes. `clear` counts each removed key. |
+| `successful_writes`, `successful_deletions` | Applied key writes and explicit removals. Identical overwrites, empty appends and every `mset` pair count as writes. `clear` counts each removed key. |
 | `rejected_conditional_writes`, `failed_mutations` | Unmet NX/XX conditions and returned mutation errors, counted separately. |
 
-Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. Reads leave counters untouched. The four lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
+Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. A keyed read may update expiration and byte counts. `volatile_keys` includes all stored deadlines. `persistent_keys()` counts the rest. `expired_keys` includes immediate and lazy removals and `lazy_expirations` counts the latter. Lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
 
 Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. Use `INFO MEMORY` for the available measurements. The separate `MEMORY` command is unsupported. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
 
@@ -571,4 +574,4 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
 
-There is no persistence, TTL, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
+There is no persistence, public TTL command, eviction or enforced memory budget. Stored data can grow across connections until deletion or process termination. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
