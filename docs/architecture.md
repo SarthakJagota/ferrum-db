@@ -1,5 +1,11 @@
 # FerrumDB architecture
 
+## Phase 7C atomic SET with expiration
+
+The SET handler validates the value size and parses the entire option suffix into a membership condition and an expiration policy. It converts seconds with checked multiplication. The store resolves a relative deadline against one clock sample inside the existing engine's execution boundary. That sample also controls lazy cleanup and the NX or XX condition. An absolute deadline uses the sample to determine whether the proposal is already due. KEEPTTL and conditional SET need a clock only when the target has a deadline.
+
+A permitted write installs the value and deadline together in one map entry. The original key allocation stays with a live replacement, and the existing byte and volatile-key counters account for the new entry. A valid absolute deadline at or before the sample applies the write and expiration logically. The store removes any live predecessor and skips retaining the new buffers, preserving the historical peak. The ordinary SET path still clears the deadline. Both engines share this code. [Expiration behavior and Redis differences](expiration.md#set-with-expiration)
+
 ## Phase 7A internal expiration
 
 Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Phase 7B exposes EXPIRE, PEXPIRE, TTL, PTTL and PERSIST through this store. Active cleanup remains future work.
@@ -235,7 +241,7 @@ The [dispatcher](../src/command.rs) still accepts an owned `Frame` and an exclus
 
 ### Conditional writes and batches
 
-- [SET](https://redis.io/docs/latest/commands/set/) requires a key and a value. Only the remaining suffix can supply an option. No suffix calls `set`, one NX calls `set_if_absent` and one XX calls `set_if_present`. Any other suffix is a syntax error. A missing key or value is an arity error. A non-bulk argument produces the type error before storage access. Successful writes return `+OK\r\n`. An unmet condition returns `$-1\r\n` and increments the store's rejection counter once. An empty stored value still counts as present.
+- SET requires a key and a value. The suffix accepts one condition and one expiration policy. A missing key or value is an arity error. A non-bulk argument produces the type error before storage access. Successful writes return `+OK\r\n`. An unmet condition returns `$-1\r\n` and increments the store's rejection counter once. An empty stored value still counts as present. [Redis SET reference](https://redis.io/docs/latest/commands/set/)
 - [MSET](https://redis.io/docs/latest/commands/mset/) consumes at least one key-value pair. The handler moves buffers into a temporary vector of complete pairs. An unpaired final key causes the handler to drop the pending pairs. No map mutation occurs on any validation error. One `Store::mset` applies valid pairs in order. Each pair counts as a successful write, the last value for a repeated key wins, and the peak is sampled after the batch. The reply is `+OK\r\n`.
 - [MGET](https://redis.io/docs/latest/commands/mget/) requires at least one key. `Store::mget` returns one borrowed result per position. The reply preserves duplicates and uses null bulk strings for misses. An empty value is a present zero-length bulk string. Neither successful reads nor response budget errors change any storage statistic.
 
@@ -265,7 +271,7 @@ Three measurements have different scopes.
 
 The [batch tests](../src/command/tests/batches.rs) use small internal limits and the production limit. They exercise exact fits, one-byte differences, decimal width changes, overflow, early exit, nulls and duplicates. A generated property compares predicted lengths with the real encoder. TCP tests check oversized reply recovery, fragmentation, cross-client conditions and exact pipeline order.
 
-The Phase 5A tests used NX and XX as invalid suffixes. The dispatcher tests now verify both condition outcomes and preserve negative coverage with unknown, conflicting, duplicate and expiry options. The TCP pipeline, property model and Python demo use unsupported SET GET for the recoverable syntax error. Missing operands still produce the original arity error.
+The dispatcher tests verify both condition outcomes and exercise unknown, conflicting and duplicate options. The TCP pipeline, property model and Python demo use unsupported SET GET for the recoverable syntax error. Missing key or value arguments produce an arity error.
 
 The demonstration reader uses a buffered socket and a fresh wire and node budget for each reply. It accepts nested arrays up to 64 levels, 65,536 elements per array, 100,000 total nodes, 64 KiB of line content, 16 MiB per bulk payload and 32 MiB overall. Both null forms become Python `None`. The [parser tests](../tests/test_database_client.py) also exercise one-byte reads and malformed replies.
 
@@ -297,7 +303,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, active expiration, eviction or enforced dataset memory budget. SET supports only NX and XX options.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, active expiration, eviction or enforced dataset memory budget.
 
 ### Verification
 

@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 7B** adds `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL` and `PERSIST`. Both execution engines support all 21 commands. See the [expiration guide](docs/expiration.md) for conditions, time units and the deadline boundary.
+**Phase 7C** adds `EX`, `PX`, `EXAT`, `PXAT` and `KEEPTTL` to SET. Both execution engines support all 21 commands. See the [expiration guide](docs/expiration.md) and [development status](docs/development-status.md).
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
@@ -44,7 +44,7 @@ Send a nonempty RESP2 array of bulk strings. Names are ASCII case-insensitive. K
 
 An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n` on GET or in an MGET position. DEL, EXISTS and MGET each require at least one key.
 
-- `SET key value` accepts one optional suffix, `NX` for absent keys or `XX` for existing keys. Options are ASCII case-insensitive. `SET k NX` stores the literal bytes `NX`. A failed condition preserves the value and records one rejection. An unknown, repeated or conflicting option produces `-ERR syntax error\r\n` without changing any counters. Expiry options, GET and KEEPTTL are unsupported.
+- `SET key value [NX | XX] [EX seconds | PX milliseconds | EXAT unix-seconds | PXAT unix-milliseconds | KEEPTTL]` accepts one condition and one expiration option in either order. Options are ASCII case-insensitive. A failed condition returns null and preserves a live value and its deadline. Duplicate or conflicting options, missing option operands, and unknown options produce a syntax error. The literal value in `SET k NX` is still the bytes `NX`.
 - `MSET key value [key value ...]` validates the entire batch before one exclusive store call. Later pairs win for repeated keys. Every pair counts as a write and the logical peak uses the completed state. No other command can observe an intermediate state. Data remains volatile.
 - `MGET key [key ...]` preserves every position, including repeats. FerrumDB caps each **encoded MGET reply at 32 MiB**, independently of the input frame limit. The server checks borrowed lengths and all RESP2 framing before copying payloads. Excess yields only `-ERR response exceeds configured limit\r\n` and the connection stays open. This local policy limits wire bytes. Stored data, response frames and network buffers can coexist in memory.
 
@@ -60,7 +60,9 @@ An empty stored value produces `$0\r\n\r\n` and a missing key produces `$-1\r\n`
 
 TTL and PTTL return `-2` for missing or expired keys and `-1` for persistent keys. EXPIRE and PEXPIRE accept `NX`, `XX`, `GT` and `LT`. `XX` can be combined with `GT` or `LT`. A permitted duration of zero or less deletes the key immediately. Ordinary SET clears the deadline. APPEND and arithmetic preserve it on a live key.
 
-Run `cargo run` and open a second terminal for `python -B examples/expiration.py`. The demo prints responses from a live RESP2 connection. It assigns and removes a deadline, then sets a short deadline and observes the key before and after lazy expiration.
+SET accepts positive signed 64-bit integers for relative lifetimes and absolute Unix timestamps. It validates the conversion and deadline before changing the record. `KEEPTTL` preserves a live deadline and creates a persistent key if no key exists. An accepted positive absolute deadline at or before the current time returns `OK` and leaves the key absent.
+
+Run `cargo run` and open a second terminal for `python -B examples/expiration.py`. The demo sets a session with `EX 60`, updates its value with `KEEPTTL`, clears the deadline with plain SET, and exercises `PX`, `EXAT` and `PXAT` over RESP2.
 
 ### INFO and server statistics
 
@@ -197,7 +199,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Network APPEND, STRLEN and DBSIZE with a per-string size limit
 - [ ] Add further Redis data structures
 - [x] Internal millisecond deadlines and lazy key expiration
-- [x] Public expiration commands
+- [x] Public expiration commands and SET expiration options
 - [ ] Bounded active cleanup
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
@@ -587,6 +589,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and SET options beyond NX and XX are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
 There is no disk persistence, active expiration, eviction or enforced memory budget. Unvisited expired keys can keep using memory until a keyed operation reclaims them. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

@@ -1,6 +1,25 @@
 # Lazy key expiration
 
-Phase 7B exposes the lazy expiration engine through five RESP2 commands. Run `cargo run` and then `python -B examples/expiration.py` in another terminal to see live replies before and after a deadline. For exact millisecond boundaries, run the simulated-time test with `cargo test --lib expiration_demo -- --nocapture`.
+The lazy expiration engine serves five expiration commands and the expiration options on SET. Run `cargo run` and then `python -B examples/expiration.py` in another terminal to see live replies before and after a deadline. For exact millisecond boundaries, run `cargo test --lib set_expiration`.
+
+## SET with expiration
+
+The suffix of `SET key value` accepts at most one condition (`NX` or `XX`) and one option from this table. Either group can come first. A numeric operand must immediately follow its option.
+
+| Option | Deadline on success |
+| --- | --- |
+| None | Clear the previous deadline |
+| `EX seconds` | Relative seconds |
+| `PX milliseconds` | Relative milliseconds |
+| `EXAT unix-seconds` | Absolute Unix seconds |
+| `PXAT unix-milliseconds` | Absolute Unix milliseconds |
+| `KEEPTTL` | Keep the live deadline. A missing key is created without a deadline. |
+
+SET parses ASCII case-insensitive option names and canonical signed 64-bit decimal integers. All four numeric options require a positive input. Seconds are converted with checked multiplication. Relative options add the duration to the command's Unix millisecond sample using checked arithmetic. Duplicate options, incompatible options and missing option operands produce a syntax error. A numeric value that fails validation, a value over 16 MiB, or an unavailable required clock produces a RESP error before cleanup or mutation. [Redis SET reference](https://redis.io/docs/latest/commands/set/)
+
+The store samples time at execution, after the worker acquires the mutex or after the owner dequeues the command. All four numeric options require a sample. KEEPTTL and membership conditions need a sample when the target has a stored deadline. With a valid sample the store first treats due records as missing, then applies NX or XX. Rejected conditions preserve live values and deadlines. A successful live write installs the value and deadline together. Each accepted `EXAT` or `PXAT` at or before the sample returns `OK` and leaves the key absent. [Redis SET past-deadline path](https://github.com/redis/redis/blob/unstable/src/t_string.c#L140-L166)
+
+An accepted already-due SET counts as one successful write and one immediate expiration. Its replacement buffers never contribute to retained bytes or peak dataset size. If an earlier record was already due, that record can also contribute one lazy expiration. Rejected writes leave a live record's accounting intact. SET options install at most one deadline per record, so an old deadline cannot expire a replacement value.
 
 ## Public commands
 
@@ -12,7 +31,7 @@ Phase 7B exposes the lazy expiration engine through five RESP2 commands. Run `ca
 | `PTTL key` | Remaining time in milliseconds. |
 | `PERSIST key` | Integer `1` if a live deadline was removed, otherwise `0`. The value is preserved. |
 
-TTL and PTTL both return `-2` for missing or expired keys and `-1` for persistent keys. SET time options and active expiration are outside this phase. [Redis command reference](https://redis.io/docs/latest/commands/expire/) · [Redis rounding implementation](https://github.com/redis/redis/blob/7.2/src/expire.c#L632-L652)
+TTL and PTTL both return `-2` for missing or expired keys and `-1` for persistent keys. [Redis command reference](https://redis.io/docs/latest/commands/expire/) · [Redis rounding implementation](https://github.com/redis/redis/blob/7.2/src/expire.c#L632-L652)
 
 | Option | Condition on an existing, live key |
 | --- | --- |
@@ -85,7 +104,7 @@ Keyed reads now need `&mut Store` because they can free buffers. A temporary sha
 | --- | --- |
 | GET, STRLEN | Due values yield null or zero. Live strings retain their exact bytes. |
 | EXISTS, MGET | Each live occurrence counts or returns a value, including duplicates. Due keys give zero contributions or ordered nulls. |
-| SET, SET NX, SET XX | A due record is absent for the condition. Success creates a persistent record. Rejection preserves a live deadline. |
+| SET | A due record is absent for NX and XX. The expiration policy clears, retains or replaces the deadline when the condition passes. |
 | MSET | Validate all pairs and lengths first. Each applied pair clears its old deadline. The final duplicate wins. |
 | DEL | Only live removals count. A duplicate cannot delete twice. A due record is charged to expiration. |
 | INCR, DECR, INCRBY, DECRBY | Start at zero after expiry. A successful live update changes only the payload. Bad integers and overflow preserve value and deadline. |

@@ -12,7 +12,7 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 | --- | --- | --- | --- | --- |
 | `PING [message]` | Simple PONG or bulk message | One optional message | No subscription mode | Passed PONG. Message covered by Rust and socket demo |
 | `ECHO message` | Bulk string | — | Exactly one bulk message | Passed binary echo |
-| `SET key value [NX or XX]` | Simple OK or null bulk on unmet condition | NX or XX, one suffix | No GET, expiration, KEEPTTL or other modifiers. 16 MiB per value | Passed plain, NX and XX including rejected writes |
+| `SET key value [condition] [expiration]` | Simple OK or null bulk on unmet condition | NX or XX, plus one of EX, PX, EXAT, PXAT or KEEPTTL, in either order | Duplicate options are errors. GET and comparison conditions are unavailable. 16 MiB per value | Passed all five expiration options, conditional writes, invalid arguments and past deadlines |
 | `GET key` | Bulk value or null bulk | — | No other value types | Passed missing, UTF-8 and binary reads |
 | `DEL key [key ...]` | Integer removal count | Multiple keys | Duplicate keys remove once. No asynchronous deletion | Passed multiple keys and a miss |
 | `EXISTS key [key ...]` | Integer count of present occurrences | Multiple keys | Duplicate hits count separately | Passed duplicate and missing keys |
@@ -40,7 +40,13 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
 - [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Unvisited expired records remain in DBSIZE and INFO until cleanup. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`. See [expiration semantics and clock errors](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
-- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, SET expiration options, active expiration, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, active expiration, eviction, disk persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+
+## SET compatibility details
+
+- FerrumDB rejects duplicate SET options, including repetitions of the same flag or numeric expiry option. Redis's SET parser can accept a repeated flag or use the last operand for a repeated expiry of the same kind. [Redis SET parser](https://github.com/redis/redis/blob/unstable/src/t_string.c#L282-L366)
+- FerrumDB treats a stored key as expired at the exact deadline. Redis 7.2 treats it as due after that millisecond. A positive absolute SET deadline in the past still returns OK and leaves the key absent if the write condition passes. [Deadline and accounting details](expiration.md#set-with-expiration)
+- A failed required clock sample produces `ERR expiration clock unavailable`. INFO's write and expiration counters describe FerrumDB's own accounting.
 
 ## Client limits and local shutdown
 
