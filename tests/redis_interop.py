@@ -134,6 +134,7 @@ def verify(port, version):
         check("Storage failures", stats["ferrumdb_failed_mutations"], 2)
         check("Protocol errors", stats["ferrumdb_protocol_errors"], 0)
         verify_expiration(client, prefix + b"ttl:\0\xff")
+        verify_set_expiration(client, prefix + b"set:\0\xff")
 
     with redis.Redis(**options, driver_info=None) as client:
         check("GET after reconnect", client.get(empty), binary)
@@ -176,6 +177,40 @@ def verify_expiration(client, key):
     check("PEXPIRE zero deletes", client.pexpire(key, 0), True)
     check("PTTL after deletion", client.pttl(key), -2)
     check("GET after deletion", client.get(key), None)
+
+
+def verify_set_expiration(client, key):
+    def live_time(label, actual, maximum):
+        print(f"{label} -> {actual!r}")
+        if type(actual) is not int or not 0 < actual <= maximum:
+            raise AssertionError(f"{label} expected a live deadline up to {maximum}, received {actual!r}")
+        return actual
+
+    check("SET EX NX", client.set(key, b"token", nx=True, ex=60), True)
+    seconds = live_time("TTL after SET EX", client.ttl(key), 60)
+    check("SET KEEPTTL XX", client.set(key, b"new-token", xx=True, keepttl=True), True)
+    live_time("TTL after SET KEEPTTL", client.ttl(key), seconds)
+    check("GET after SET KEEPTTL", client.get(key), b"new-token")
+    check("SET PX NX rejected", client.set(key, b"rejected", nx=True, px=1), None)
+    check("SET plain clears deadline", client.set(key, b"permanent"), True)
+    check("TTL after plain SET", client.ttl(key), -1)
+
+    check("SET PX XX", client.set(key, b"relative", xx=True, px=60_000), True)
+    live_time("PTTL after SET PX", client.pttl(key), 60_000)
+    check("SET EXAT", client.set(key, b"seconds", exat=int(time.time()) + 60), True)
+    live_time("TTL after SET EXAT", client.ttl(key), 60)
+    target = time.time_ns() // 1_000_000 + 60_000
+    check("SET XX before mixed-case PXAT",
+          client.execute_command("SET", key, b"milliseconds", "xX", "pXaT", target), True)
+    live_time("PTTL after SET PXAT", client.pttl(key), 60_000)
+    error(client, "syntax error", "SET", key, b"bad", "PX", 10, "KEEPTTL")
+    error(client, "invalid expire time in 'set' command", "SET", key, b"bad", "PXAT", 0)
+    check("GET after invalid SET", client.get(key), b"milliseconds")
+    check("SET PXAT in the past", client.set(key, b"past", pxat=1, xx=True), True)
+    check("PTTL after SET PXAT in the past", client.pttl(key), -2)
+    check("SET KEEPTTL NX creates a persistent key", client.set(key, b"fresh", nx=True, keepttl=True), True)
+    check("PTTL after SET KEEPTTL on missing key", client.pttl(key), -1)
+    check("DEL expiration fixture", client.delete(key), 1)
 
 
 def verify_idle(port):

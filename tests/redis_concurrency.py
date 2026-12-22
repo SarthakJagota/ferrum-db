@@ -24,7 +24,7 @@ def verify(port):
             if not client.ping() or client.get("name") != b"sarthak":
                 raise AssertionError(f"Worker {i} failed PING or cross-client GET")
             ready.wait()
-            won = client.set("winner", keys[i], nx=True)
+            won = client.set("winner", keys[i], nx=True, px=60_000)
             if won is not True and won is not None:
                 raise AssertionError(f"Unexpected SET NX reply {won!r}")
             with client.pipeline(transaction=False) as pipe:
@@ -59,6 +59,10 @@ def verify(port):
         winners = [keys[i] for i, (won, _) in enumerate(results) if won]
         check("SET NX winners", len(winners), 1)
         check("GET winner", control.get("winner"), winners[0])
+        remaining = control.pttl("winner")
+        print(f"Winner PTTL -> {remaining!r}")
+        if not 0 < remaining <= 60_000:
+            raise AssertionError(f"SET NX winner is missing its deadline: {remaining!r}")
         check("Independent values", control.mget(keys), keys)
         increments = sorted(n for _, values in results for n in values)
         total = CLIENTS * OPERATIONS
