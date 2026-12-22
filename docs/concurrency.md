@@ -14,6 +14,12 @@ The dedicated owner uses the time remaining until the next tick as its inbox rec
 
 Shutdown wakes the mutex worker through the lifecycle condition variable. An in-flight batch can finish. The dedicated owner stops scheduling batches while draining, keeps consuming accepted commands, and exits when it receives the shutdown marker after workers join. The listener joins the maintenance worker or owner before reporting shutdown complete. For a finite stream source, admitted clients can finish naturally before maintenance is stopped. [Schedule and limits](expiration.md#active-expiration)
 
+## Expiration under concurrent traffic
+
+The Phase 7E TCP test uses four simultaneous workers with each engine and a capacity-one dedicated inbox. It checks that MGET never observes a partially applied MSET, APPEND keeps a live deadline, and PERSIST and deadline replacement can race while unrelated due keys are reclaimed. GET accepts either the live value or missing according to when it runs. The test also races reads against sequential DEL and recreation, with the missing interval visible between the two commands.
+
+The observer waits for expiration counters and verifies the physical count before any worker accesses the unvisited fixtures. It then checks concurrent INCR starting from an expired key and a single SET NX winner. The lifecycle suite also covers shutdown with a due backlog and active expiration disabled. Assertions use command results and bounded waits, without prescribing the order of independent clients.
+
 ## Connection management
 
 [Phase 6E](server-lifecycle.md) limits live workers to 128 by default. Only the listener owns the worker registry. RAII permits and a short lifecycle mutex protect admission and consistent client snapshots independently of the database. Both engines observe the same shutdown boundary.

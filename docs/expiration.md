@@ -190,9 +190,39 @@ Run `cargo build --release`, then `python -B examples/active_expiration.py` for 
 ```powershell
 cargo test --lib expiration
 cargo test --lib expiration_demo -- --nocapture
-$env:PROPTEST_CASES = '2000'
-cargo test --lib expiration_histories_match_model
+$env:PROPTEST_CASES = '5000'
+cargo test --lib expiration_histories_match_model -- --nocapture
 Remove-Item Env:PROPTEST_CASES
+cargo test --release --lib metadata_stress -- --nocapture
+cargo test --release --lib active_reliability -- --nocapture
+cargo test --test server_lifecycle expiration_coexists_with_atomic_tcp_reads_writes_and_recreation
 ```
 
-The property test uses seed 314159, an independent four-slot model and up to 80 operations per history. It checks values, deadlines, counters and physical bytes after each step. The worker test seeds the store internally and races independent sessions through each real execution path. The redis-py interoperability script exercises all five public commands on both engines.
+## Phase 7E verification
+
+The independent four-slot model ran with seed `314159`. It completed **5,000 histories and 297,562 operations**. The shortest history had one operation and the longest had 120. The model covers deadline assignment, replacement and clearing, all public expiration options, value operations, both directions of wall-clock change and bounded cleanup. After each step it checks physical entries, logical visibility, the complete ordered index, byte counts, and write, rejection, deletion and expiration counters. It inspects the stored entries without triggering expiration during verification.
+
+The deterministic stress suite kept exactly one current index entry through 100,000 deadline replacements. Another 10,000 rounds exercised PERSIST, EXPIRE, KEEPTTL, deletion and recreation, with no retained index buffers after removal. The aligned and distributed workload reclaimed 8,192 records in 268 sampled cycles under a budget of 37. All 32 persistent controls survived. The workload issued no keyed reads against those expired fixtures.
+
+The mixed TCP test combined GET, MGET, MSET, APPEND, deadline refresh, PERSIST and deletion/recreation while active expiration ran. With both engines, 130 due records were counted exactly once. At most one was lazily removed by the competing GET. Once the physical count fell, concurrent INCR calls returned 1 through 4 and a SET NX competition produced one winner. [Concurrency and shutdown coverage](concurrency.md#expiration-under-concurrent-traffic)
+
+The audit found no production correctness defect in these paths. Active removal consumes the index entry before removing the primary value. The foreground removal helper updates both collections together. Both update the same accounting. Deadline persistence would need to preserve the ordering of these effects. [Persistence proposal](persistence-design.md)
+
+## Phase 7E focused release measurements
+
+`python -B examples/expiration_probe.py` runs three 600 ms measurement windows per workload and engine against fresh loopback servers. Run `cargo build --release` first. The experiment reverses case and engine order in the second repetition and rotates the third workload order. Each fixture starts with one target and 4,096 background records of 128-byte values. Every request has one outstanding reply. The active workload reads a long-lived target while maintenance removes aligned background deadlines at a configured 10 ms interval and a budget of 32. The replacement workload alternates two PEXPIRE durations on the target.
+
+| Engine | Workload | Median ops/s | Median p50 µs | Median p95 µs | Median p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| mutex | persistent get | 12818.54 | 72.10 | 128.60 | 171.30 |
+| mutex | volatile get | 13629.18 | 71.60 | 127.50 | 180.50 |
+| mutex | active get | 15982.10 | 69.70 | 116.80 | 171.30 |
+| mutex | replace deadline | 17210.96 | 42.20 | 113.90 | 166.20 |
+| dedicated | persistent get | 19609.59 | 39.70 | 102.90 | 161.10 |
+| dedicated | volatile get | 11670.25 | 86.70 | 149.50 | 197.80 |
+| dedicated | active get | 20530.65 | 37.20 | 89.00 | 175.20 |
+| dedicated | replace deadline | 12631.62 | 68.70 | 144.50 | 235.70 |
+
+The persistent fixture used zero index entries and zero duplicate key-buffer bytes. The volatile and replacement fixtures retained 4,097 index entries and 49,157 bytes of index key buffers before and after their measured window. The active window had 1,216 observed removals per mutex run and 1,920 per dedicated run, with zero lazy removals. The index fell from 4,065 entries and 48,773 key-buffer bytes to 2,849 entries and 34,181 bytes on mutex, and to 2,145 entries and 25,733 bytes on dedicated. These are measured vector capacities. Tree nodes, allocator overhead and total process memory were outside the measurement.
+
+Per-run data varied considerably. For instance, dedicated GET during maintenance ranged from 8,958 to 20,963 ops/s. The Phase 7D measurement used PING during a cleanup burst and different batches. These RTTs include Windows scheduling, TCP and Python overhead, so the two phases do not establish a performance trend or an engine ranking.

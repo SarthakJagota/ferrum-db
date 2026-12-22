@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 7D** adds bounded active expiration on both execution engines. Both still support 21 commands. See the [expiration guide](docs/expiration.md) and [development status](docs/development-status.md).
+**Phase 7E** adds expiration verification across storage, RESP2 and both execution engines. FerrumDB supports 21 commands, including lazy and bounded active expiration. See the [expiration guide](docs/expiration.md), [development status](docs/development-status.md) and [persistence integration proposal](docs/persistence-design.md).
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
@@ -69,6 +69,8 @@ Run `cargo run` and open a second terminal for `python -B examples/expiration.py
 The server checks the earliest indexed deadlines every 100 ms by default and removes at most 128 keys per cycle. Use `--expiry-interval-ms MS` to change the interval. Set it to zero for lazy expiration alone. `--expiry-batch-size COUNT` accepts 1 through 65,536. DBSIZE and INFO KEYSPACE count physical records, so due keys can remain visible in those counts until cleanup.
 
 Run `cargo build --release` and `python -B examples/active_expiration.py` to observe 1,000 unvisited keys being reclaimed on each engine. The demo checks the retained buffer counts and the persistent control keys. Add `--measure` for a small repeated loopback experiment.
+
+The expiration reference model completed 5,000 seeded histories with 297,562 operations. The metadata stress suite also ran 100,000 deadline replacements and 10,000 churn rounds. [Reproduction commands and results](docs/expiration.md#phase-7e-verification)
 
 ### INFO and server statistics
 

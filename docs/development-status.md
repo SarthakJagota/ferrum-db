@@ -1,5 +1,11 @@
 # FerrumDB development status
 
+## Phase 7E and Phase 7 completion
+
+Expiration verification is complete. All 323 Phase 7D default Rust tests were retained. The current project passes 326 default and release Rust tests, 330 all-feature Rust tests and 25 Python tests. redis-py verified all 21 RESP2 commands on both engines. The model passed 5,000 histories and the stress tests confirmed that repeated deadline changes do not accumulate index entries. [Expiration verification and release measurements](expiration.md#phase-7e-verification)
+
+The server still uses physical key counts in DBSIZE and INFO. Due keys can remain in those counts until a keyed lookup or a maintenance batch reclaims them. The proposed Phase 8A integration records applied effects with absolute deadlines and rebuilds the index during recovery. [Persistence design](persistence-design.md)
+
 ## Phase 7D
 
 Active expiration runs in bounded batches on both engines. The ordered index has one entry per physically stored volatile key. The default schedule removes up to 128 keys every 100 ms, while a zero interval disables the scheduled cleaner. [Index and maintenance design](expiration.md#active-expiration)

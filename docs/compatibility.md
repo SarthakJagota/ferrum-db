@@ -48,6 +48,16 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - FerrumDB treats a stored key as expired at the exact deadline. Redis 7.2 treats it as due after that millisecond. A positive absolute SET deadline in the past still returns OK and leaves the key absent if the write condition passes. [Deadline and accounting details](expiration.md#set-with-expiration)
 - A failed required clock sample produces `ERR expiration clock unavailable`. INFO's write and expiration counters describe FerrumDB's own accounting.
 
+## Phase 7E expiration verification
+
+The redis-py checks cover the five expiration commands, all five SET expiration options, and NX, XX, GT and LT behavior on both engines. They include mixed-case and repeated EXPIRE options, incompatible flags, immediate removals and a physical count check on unvisited keys. TTL and PTTL checks use a timing range for live deadlines. [EXPIRE](https://redis.io/docs/latest/commands/expire/) · [PEXPIRE](https://redis.io/docs/latest/commands/pexpire/) · [TTL](https://redis.io/docs/latest/commands/ttl/) · [PTTL](https://redis.io/docs/latest/commands/pttl/) · [PERSIST](https://redis.io/docs/latest/commands/persist/) · [SET](https://redis.io/docs/latest/commands/set/)
+
+FerrumDB accepts repeated identical EXPIRE flags and permits XX with GT or LT. The Redis 7.2 implementation accepts those combinations. FerrumDB rejects repeated SET options. [Redis EXPIRE option implementation](https://github.com/redis/redis/blob/7.2/src/expire.c#L447-L491)
+
+At a deadline equal to the current millisecond, FerrumDB considers the key due. Redis 7.2's lazy lookup uses a strict greater-than check. FerrumDB counts an applicable nonpositive EXPIRE or PEXPIRE as an immediate expiration without incrementing the explicit DEL counter. Redis processes it as an immediate deletion. Physical counts can briefly include due keys, with differences in when the two maintenance policies reclaim them. [Redis lazy boundary and physical count](https://github.com/redis/redis/blob/7.2/src/db.c) · [Redis immediate expiration path](https://github.com/redis/redis/blob/7.2/src/expire.c#L579-L591)
+
+The reference Redis differential check was unavailable. No Redis executable or service on the default port was found, and the local Docker daemon was offline. The interoperability results come from redis-py against FerrumDB and cover the documented subset.
+
 ## Active expiration compatibility
 
 FerrumDB uses an ordered deadline index and a fixed interval and batch budget. The time at which a due record disappears from physical counts depends on the schedule, backlog and foreground traffic. Redis uses a different maintenance policy. FerrumDB keeps lazy expiration on keyed access even when active expiration is disabled. Its INFO counters describe FerrumDB's own cleanup and memory accounting. [Configuration and accounting](expiration.md#active-expiration)
