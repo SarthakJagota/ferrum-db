@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 7C** adds `EX`, `PX`, `EXAT`, `PXAT` and `KEEPTTL` to SET. Both execution engines support all 21 commands. See the [expiration guide](docs/expiration.md) and [development status](docs/development-status.md).
+**Phase 7D** adds bounded active expiration on both execution engines. Both still support 21 commands. See the [expiration guide](docs/expiration.md) and [development status](docs/development-status.md).
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
 
@@ -64,6 +64,12 @@ SET accepts positive signed 64-bit integers for relative lifetimes and absolute 
 
 Run `cargo run` and open a second terminal for `python -B examples/expiration.py`. The demo sets a session with `EX 60`, updates its value with `KEEPTTL`, clears the deadline with plain SET, and exercises `PX`, `EXAT` and `PXAT` over RESP2.
 
+### Active expiration
+
+The server checks the earliest indexed deadlines every 100 ms by default and removes at most 128 keys per cycle. Use `--expiry-interval-ms MS` to change the interval. Set it to zero for lazy expiration alone. `--expiry-batch-size COUNT` accepts 1 through 65,536. DBSIZE and INFO KEYSPACE count physical records, so due keys can remain visible in those counts until cleanup.
+
+Run `cargo build --release` and `python -B examples/active_expiration.py` to observe 1,000 unvisited keys being reclaimed on each engine. The demo checks the retained buffer counts and the persistent control keys. Add `--measure` for a small repeated loopback experiment.
+
 ### INFO and server statistics
 
 Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insensitive. The server returns one bulk string containing CRLF-terminated fields in the order below. A blank line separates sections.
@@ -73,7 +79,7 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | `SERVER` | FerrumDB package version, monotonic uptime, TCP port, pointer width and OS |
 | `CLIENTS` | Active, maximum and peak clients, admissions, rejections, closures and timeouts |
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
-| `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, expired records reclaimed, lazy removals and stored volatile and persistent counts |
+| `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, immediate, lazy and active expiration totals, maintenance cycles, clock errors, stored volatile and persistent counts, and deadline-index entries and key-buffer capacity |
 | `KEYSPACE` | A `db0` row only when the database contains keys. `keys` and `expires` count physical records and stored deadlines. Unvisited expired records remain included. |
 
 `INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all five supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
@@ -200,7 +206,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [ ] Add further Redis data structures
 - [x] Internal millisecond deadlines and lazy key expiration
 - [x] Public expiration commands and SET expiration options
-- [ ] Bounded active cleanup
+- [x] Bounded active cleanup and configurable maintenance
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [ ] Append-only file persistence, snapshots, and crash recovery
 - [ ] Primary-replica replication
@@ -591,4 +597,4 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
-There is no disk persistence, active expiration, eviction or enforced memory budget. Unvisited expired keys can keep using memory until a keyed operation reclaims them. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
+There is no disk persistence, eviction or enforced memory budget. Due records can occupy memory until an access or a maintenance batch reclaims them. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

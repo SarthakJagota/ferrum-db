@@ -44,20 +44,31 @@ TTL and PTTL both return `-2` for missing or expired keys and `-1` for persisten
 
 A failed condition leaves the live record intact. A duration of zero or less deletes the value immediately if the condition passes. A key whose old deadline is already due is reclaimed as a lazy expiration and the command treats it as missing.
 
-## Representation and trade-offs
+## Active expiration
 
-The [store](../src/storage.rs) owns one `HashMap<Vec<u8>, Entry>`. An entry owns a `Value::String(Vec<u8>)` and an `Option<NonZeroU64>` holding absolute Unix milliseconds. A persistent key has `None`. A volatile key has one future deadline at assignment. Zero is due at every valid clock reading, so it never needs to be stored. Rust uses the nonzero type's unused zero representation for `None`. The field occupies eight bytes in either state. This describes the field, not total table cost or RSS. Bucket slack, padding and allocator overhead vary.
-
-| Decision | Inline field (chosen) | Separate deadline map |
+| CLI option | Default | Behavior |
 | --- | --- | --- |
-| Persistent keys | Eight-byte field per entry | No per-key deadline field |
-| Volatile keys | Same field, no second allocation | Timestamp, another map slot and a duplicated key or shared ownership |
-| Lookups | Each probe sees value and deadline together | A metadata probe and a value probe for live reads, possibly more for removal |
-| Mutations and accounting | Drop a single entry and update the same counters | Keep two maps consistent on every removal, replacement, failure and clear. Account for extra buffers |
-| Active cleanup | Sampling the whole table can be inefficient for sparse deadlines | Can sample just the volatile population |
-| Persistence and eviction | Serialize the pair together and discard the deadline with its value | Join metadata to values and remove both during eviction |
+| `--expiry-interval-ms` | 100 | Monotonic delay between maintenance attempts. A value of 0 leaves lazy expiration enabled and disables scheduled cleanup. |
+| `--expiry-batch-size` | 128 | Maximum keys removed per cycle. Accepted range is 1 through 65,536, including when maintenance is disabled. |
 
-Most current workloads have only persistent keys. The inline design accepts a fixed space cost to avoid synchronization between two collections, repeated key storage and stale deadline records. Ordinary keyed commands skip the clock and the extra expiration probe when the volatile count is zero. Public expiration commands take their own clock sample. With any deadlines present, some paths use separate probes to finish mutable cleanup before returning a reference or opening a map entry.
+Each cycle with an indexed deadline samples the wall clock once. It removes at most the batch budget and stops at the first future deadline. A failed clock sample records one clock error and leaves records and the index intact. An empty index requires no wall-clock sample. Each interval starts after the preceding attempt finishes.
+
+The mutex worker waits for a tick or shutdown on the lifecycle condition variable. It skips the database lock when its scheduling hint says there are no deadlines. The dedicated owner uses a timed inbox wait and also checks the schedule after processing each request. The listener joins maintenance during teardown. [Execution and shutdown details](concurrency.md#active-expiration-and-shutdown)
+
+## Deadline index design
+
+The primary map still owns one inline `Option<NonZeroU64>` deadline per entry. The secondary index groups binary keys by deadline in a `BTreeMap<NonZeroU64, BTreeSet<Vec<u8>>>`. Every physically stored volatile key has exactly one corresponding index entry with the same deadline and key bytes. Persistent keys have none. Each bucket is nonempty. The current index count and duplicate key buffer capacity are maintained at insertion and removal.
+
+| Design | Finding due work | Updates, space and trade-offs |
+| --- | --- | --- |
+| Bounded sampling | Tests a bounded sample. No earliest-deadline lookup. | Simple deadline writes, with cleanup coverage depending on the sample. Volatile-only sampling needs a collection of volatile keys. |
+| Binary heap with stale entries | Constant-time minimum peek. Retrieving due records can also require processing stale nodes. | Logarithmic push and pop. Replacement can accumulate key copies and needs generation checks or heap rebuilding. |
+| Ordered tree (implemented) | Finds the earliest bucket directly. Stops when the head is in the future. | Logarithmic tree updates. One key copy per volatile record, tree nodes and bucket overhead. No stale nodes after completed operations. |
+| Indexed priority queue | Constant-time minimum peek. | Logarithmic heap updates plus an index of key-to-position mappings. Lower per-deadline bucket overhead, with additional logic to keep heap positions and keys consistent. |
+
+Let D be the number of distinct deadlines, B the number of keys sharing the deadline and K the length of a key. Insertion, replacement and removal use O(log(D + 1) + log(B + 1)) tree work in comparisons. Comparing binary keys can cost O(K). Popping each due record also hashes its K bytes for the primary map lookup. A no-op cycle checks only the first deadline. A bounded cycle does at most one successful pop per removal and one additional head check. Snapshot counters remain O(1). The extra space is O(volatile keys + distinct deadlines + indexed key bytes). [Rust collections performance](https://doc.rust-lang.org/std/collections/index.html)
+
+Replacing a deadline moves the old index key allocation to the new bucket. PERSIST, ordinary SET, DEL, clear, and lazy and active cleanup all remove obsolete entries. KEEPTTL reuses the existing index entry. Recreating a key cannot inherit an old deadline. Equal deadlines are processed in binary key order. Future persistence can reconstruct the index from stored deadlines. Future eviction can reuse the same removal path as DEL.
 
 ## Clock and execution boundary
 
@@ -126,18 +137,53 @@ INFO STATS adds the following fields.
 | `ferrumdb_persistent_keys` | Physical count minus volatile count |
 | `expired_keys` | All records removed by expiration, including immediate assignment |
 | `ferrumdb_lazy_expirations` | Subset removed on a later keyed access |
+| `ferrumdb_active_expirations` | Subset removed by scheduled maintenance |
+| `ferrumdb_expiration_cycles` | Cycles with a nonempty index and a valid time sample, including cycles that find only future deadlines |
+| `ferrumdb_expiration_clock_errors` | Cycles that skipped cleanup after an invalid time sample |
+| `ferrumdb_expiration_index_entries` | Index records currently retained |
+| `ferrumdb_expiration_index_key_capacity_bytes` | Retained byte capacity of the index's duplicate key buffers |
 
 Lifetime counters saturate at `u64::MAX`. A successful nonpositive EXPIRE or PEXPIRE counts toward FerrumDB’s `expired_keys` and leaves `ferrumdb_lazy_expirations` unchanged. Redis 7.2 reports such removals as explicit deletions. A missing record contributes no removal. [Redis immediate deletion path](https://github.com/redis/redis/blob/7.2/src/expire.c#L579-L591) Metadata assignment, removal and automatic cleanup do not count as client writes or explicit deletions. A successful write after expiration counts once in addition to the expiration. DEL counts live removals. The storage-only `clear` explicitly drops all physical records and resets the volatile count without classifying deadlines.
 
-An expiration subtracts key and payload lengths, their retained vector capacities and one volatile record. Map length supplies the physical count. Historical peak logical bytes never decrease. INFO MEMORY measures the same buffers as before and excludes inline metadata, table buckets and allocator overhead. The table may retain capacity after cleanup.
+An expiration subtracts key and payload lengths, their retained vector capacities and one volatile record. Map length supplies the physical count. Historical peak logical bytes never decrease. INFO MEMORY reports primary key and value buffers. The index key capacity counter separately sums the actual capacities of the duplicate key vectors. This excludes tree nodes, inline metadata, allocator overhead and process RSS. The primary table may retain capacity after cleanup.
 
-## Cost and next steps
+## Cost of foreground operations
 
-For comparable key sizes and normal hash distribution, assignment, replacement, removal, lookup, lazy cleanup, GET, SET and single-key DEL or EXISTS use an expected constant number of map probes. Hashing costs O(key bytes). Insertions have amortized growth costs. Storage GET lends a reference in O(1) extra space. A network GET also copies O(value bytes). APPEND may copy the old value when it grows.
+For comparable key sizes and normal hash distribution, ordinary operations use an expected constant number of primary map probes per touched key. Setting, changing or removing a deadline adds tree work as described above. Hashing costs O(key bytes). Insertions have amortized growth costs. Storage GET lends a reference in O(1) extra space. A network GET also copies O(value bytes). APPEND may copy the old value when it grows.
 
-For B requested positions and H total key bytes, EXISTS, DEL, MGET and MSET cost expected O(B + H) for map work. MGET has O(B) result references and up to two passes, plus the bytes copied for a successful response. The expiration logic itself uses O(1) temporary space per command and one fixed field per physical entry. Replacing a deadline creates no backlog. DBSIZE and the storage snapshot are O(1) in key count.
+For B requested positions and H total key bytes, EXISTS, DEL, MGET and MSET cost expected O(B + H) for primary map work. MGET has O(B) result references and up to two passes, plus the bytes copied for a successful response. Deadline updates and removals add the index costs described above. Expiration uses O(1) temporary bookkeeping per command. DBSIZE and the storage snapshot are O(1) in key count.
 
-Unvisited values can occupy memory indefinitely. A future active cleaner could process a bounded sample under the same execution boundary, recheck the current deadline and reuse removal accounting. A volatile-only index may be worth measuring if deadlines are sparse. Any scheduled work would need to verify a replacement's current deadline before deleting it. No background cleaner, eviction or persistence runs in this phase.
+Due keys can occupy memory until a scheduled batch or a lazy access reaches them. Deletion latency depends on batch size, interval, backlog and execution contention. When active cleanup is disabled, an unvisited record can remain indefinitely. Persistence and eviction are future work.
+
+
+## Observed demonstration and measurement
+
+On both Windows loopback servers, the demo inserted 1,000 expiring values and four persistent controls. It polled INFO only until the active count reached 1,000, and then checked physical counts before reading the controls.
+
+| Measurement | Before cleanup | After cleanup |
+| --- | ---: | ---: |
+| DBSIZE | 1,004 | 4 |
+| Active expirations | 0 | 1,000 |
+| Lazy expirations | 0 | 0 |
+| Index entries | 1,000 | 0 |
+| Logical dataset bytes | 136,548 | 548 |
+| Retained primary key and value capacity | 137,578 bytes | 548 bytes |
+| Retained duplicated index keys | 8,000 bytes | 0 bytes |
+
+The focused measurement used the release build and three fresh runs per engine and batch size, with 1,000 aligned deadlines, 128-byte values, a configured 10 ms tick and a separate PING connection. Cleanup time runs from the scheduled deadline until the observer sees all 1,000 active removals. It includes maintenance waits and observation delay. Keys per cycle uses the change in cycle count after the last snapshot showing zero removals. PING p95 is measured per run over replies to requests sent during the cleanup window. The table reports medians across three runs.
+
+| Engine | Batch budget | Cleanup ms | Keys/s | Keys/cycle | PING p95 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mutex | 16 | 976.80 | 1023.7 | 15.87 | 103.40 |
+| mutex | 128 | 115.82 | 8633.9 | 125.00 | 115.40 |
+| mutex | 512 | 23.11 | 43262.5 | 500.00 | 110.20 |
+| dedicated | 16 | 635.84 | 1572.7 | 15.87 | 140.30 |
+| dedicated | 128 | 76.44 | 13081.7 | 125.00 | 150.00 |
+| dedicated | 512 | 13.59 | 73559.2 | 500.00 | 127.30 |
+
+Larger batches drained this single burst in fewer cycles. The observed PING tails varied across trials. The experiment does not isolate the cost of a database lock hold or establish performance for production traffic. The index retained 8,000 bytes of duplicate key buffers during each run. Tree node and allocator memory were outside the measurement.
+
+Run `cargo build --release`, then `python -B examples/active_expiration.py` for the demonstration or `python -B examples/active_expiration.py --measure` for the repeated measurement.
 
 ## Reproduce the checks
 

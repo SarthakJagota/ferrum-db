@@ -39,14 +39,18 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - Incoming bulk strings are capped at 16 MiB and complete requests at 32 MiB. The [decoder limits](architecture.md#decoder-limits) also bound lines, arrays, nesting and node count.
 - The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
-- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Unvisited expired records remain in DBSIZE and INFO until cleanup. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`. See [expiration semantics and clock errors](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
-- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, active expiration, eviction, disk persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Due records remain in DBSIZE and INFO until a lazy access or a scheduled batch reclaims them. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`, plus active expiration, cycle, clock error and deadline-index metrics. See [expiration semantics and clock errors](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, eviction, disk persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
 
 ## SET compatibility details
 
 - FerrumDB rejects duplicate SET options, including repetitions of the same flag or numeric expiry option. Redis's SET parser can accept a repeated flag or use the last operand for a repeated expiry of the same kind. [Redis SET parser](https://github.com/redis/redis/blob/unstable/src/t_string.c#L282-L366)
 - FerrumDB treats a stored key as expired at the exact deadline. Redis 7.2 treats it as due after that millisecond. A positive absolute SET deadline in the past still returns OK and leaves the key absent if the write condition passes. [Deadline and accounting details](expiration.md#set-with-expiration)
 - A failed required clock sample produces `ERR expiration clock unavailable`. INFO's write and expiration counters describe FerrumDB's own accounting.
+
+## Active expiration compatibility
+
+FerrumDB uses an ordered deadline index and a fixed interval and batch budget. The time at which a due record disappears from physical counts depends on the schedule, backlog and foreground traffic. Redis uses a different maintenance policy. FerrumDB keeps lazy expiration on keyed access even when active expiration is disabled. Its INFO counters describe FerrumDB's own cleanup and memory accounting. [Configuration and accounting](expiration.md#active-expiration)
 
 ## Client limits and local shutdown
 

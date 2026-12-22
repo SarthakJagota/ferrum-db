@@ -1,5 +1,11 @@
 # FerrumDB architecture
 
+## Phase 7D active expiration
+
+Storage keeps the inline deadline and indexes every volatile record in a `BTreeMap<NonZeroU64, BTreeSet<Vec<u8>>>`. Each bucket represents one deadline. The inner set orders binary keys and owns one copy of each indexed key. Changing a deadline moves the copy, and removing a deadline removes its index entry and any empty bucket. Storage keeps the data and index together through exclusive access.
+
+A maintenance cycle samples wall time once and removes at most the configured batch size, beginning with the earliest deadline. Monotonic scheduling caps the frequency and skips missed ticks. Mutex maintenance runs on one server-owned worker. The dedicated owner alternates bounded maintenance with inbox processing. Both stop scheduling at drain and are joined during shutdown. [Expiration design and measurements](expiration.md) · [Execution and shutdown details](concurrency.md)
+
 ## Phase 7C atomic SET with expiration
 
 The SET handler validates the value size and parses the entire option suffix into a membership condition and an expiration policy. It converts seconds with checked multiplication. The store resolves a relative deadline against one clock sample inside the existing engine's execution boundary. That sample also controls lazy cleanup and the NX or XX condition. An absolute deadline uses the sample to determine whether the proposal is already due. KEEPTTL and conditional SET need a clock only when the target has a deadline.
@@ -8,7 +14,7 @@ A permitted write installs the value and deadline together in one map entry. The
 
 ## Phase 7A internal expiration
 
-Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Phase 7B exposes EXPIRE, PEXPIRE, TTL, PTTL and PERSIST through this store. Active cleanup remains future work.
+Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Phase 7B exposes EXPIRE, PEXPIRE, TTL, PTTL and PERSIST through this store. Phase 7D also performs bounded cleanup without accessing the due keys.
 
 ## Phase 6E bounded server lifecycle
 
@@ -303,7 +309,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, active expiration, eviction or enforced dataset memory budget.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, eviction or enforced dataset memory budget.
 
 ### Verification
 

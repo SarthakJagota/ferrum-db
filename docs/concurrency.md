@@ -4,7 +4,15 @@
 
 The [expiration clock](expiration.md) belongs to the store. Keyed operations sample it only when deadlines exist. The mutex worker has already acquired the guard and the dedicated owner has already dequeued the request. Queue and lock wait time therefore count toward expiration. One sample covers all keys, conditions, length checks and dependent changes in that command. Separate commands in a pipeline can cross a deadline.
 
-A GET can free an expired entry. Both engines already provide exclusive access, so this requires no extra lock. MGET reclaims due records before borrowing survivors. The returned frame owns its bytes before another command can mutate the map. DBSIZE and INFO report physical counts without a sweep. Key expiration does not affect socket timeouts, drain deadlines or worker shutdown.
+A GET can free an expired entry. Both engines already provide exclusive access, so this requires no extra lock. MGET reclaims due records before borrowing survivors. The returned frame owns its bytes before another command can mutate the map. DBSIZE and INFO report physical counts without performing maintenance themselves. Key expiration does not affect socket timeouts, drain deadlines or worker shutdown.
+
+## Active expiration and shutdown
+
+The mutex engine starts one worker when the expiration interval is nonzero. It waits on the lifecycle condition variable without the database lock. At a tick it reads an atomic hint recording whether the previous command left any deadlines. A false hint lets it skip the database lock for that tick. A concurrent insert may wait until the next tick. With pending deadlines the worker takes the existing mutex for one batch and releases it before waiting. Command execution and cleanup share that lock, and neither performs socket I/O under it.
+
+The dedicated owner uses the time remaining until the next tick as its inbox receive timeout. It also checks the schedule after each message, so continuous traffic cannot suppress maintenance. A maintenance batch does not use a queue slot, and ready requests keep their inbox order. Each engine starts the next interval when the maintenance attempt ends. Missed ticks never trigger catch-up batches.
+
+Shutdown wakes the mutex worker through the lifecycle condition variable. An in-flight batch can finish. The dedicated owner stops scheduling batches while draining, keeps consuming accepted commands, and exits when it receives the shutdown marker after workers join. The listener joins the maintenance worker or owner before reporting shutdown complete. For a finite stream source, admitted clients can finish naturally before maintenance is stopped. [Schedule and limits](expiration.md#active-expiration)
 
 ## Connection management
 
