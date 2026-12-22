@@ -2,6 +2,7 @@ use crate::lifecycle::Close;
 pub use crate::lifecycle::{ClientStats, Phase, ShutdownHandle};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use crate::storage::Store;
 mod dedicated;
 #[cfg(test)]
 mod expiration;
+mod maintenance;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
 mod workers;
@@ -22,6 +24,8 @@ mod workers;
 struct ServerState {
     store: Store,
     runtime: Runtime,
+    // Optional hint used only by the mutex maintenance worker.
+    has_deadlines: Option<Arc<AtomicBool>>,
 }
 
 impl ServerState {
@@ -29,6 +33,7 @@ impl ServerState {
         Self {
             store: Store::new(),
             runtime: Runtime::new(handle),
+            has_deadlines: None,
         }
     }
 
@@ -36,8 +41,24 @@ impl ServerState {
         // INFO sees all previous completions. A subsequent socket error cannot
         // roll back this command or change how it was counted.
         let response = command::execute_with_runtime(request, &mut self.store, Some(&self.runtime));
+        self.publish_deadlines();
         self.runtime.completed(matches!(response, Frame::Error(_)));
         response
+    }
+
+    fn expire_due(&mut self, batch_size: usize) {
+        // Store counts clock failures and leaves all entries intact on error.
+        let _result = self.store.expire_due(batch_size);
+        self.publish_deadlines();
+    }
+
+    fn publish_deadlines(&self) {
+        if let Some(hint) = &self.has_deadlines {
+            let pending = self.store.has_deadlines();
+            if hint.load(Relaxed) != pending {
+                hint.store(pending, Relaxed);
+            }
+        }
     }
 }
 
@@ -73,6 +94,7 @@ pub enum Engine {
 
 pub const DEFAULT_CAPACITY: usize = 1024;
 pub const MAX_CAPACITY: usize = 65536;
+pub const MAX_EXPIRY_BATCH: usize = 65_536;
 
 /// Immutable per-server limits. Durations may be subsecond for embedding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +105,10 @@ pub struct ServerConfig {
     pub idle_timeout: Duration,
     pub write_timeout: Duration,
     pub shutdown_grace: Duration,
+    /// Monotonic interval between maintenance batches. Zero disables them.
+    pub expiry_interval: Duration,
+    /// Maximum removals per maintenance cycle.
+    pub expiry_batch_size: usize,
 }
 
 impl Default for ServerConfig {
@@ -94,6 +120,8 @@ impl Default for ServerConfig {
             idle_timeout: Duration::ZERO,
             write_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(5),
+            expiry_interval: Duration::from_millis(100),
+            expiry_batch_size: 128,
         }
     }
 }
@@ -112,6 +140,12 @@ impl ServerConfig {
             .any(|d| Instant::now().checked_add(d).is_none())
         {
             return Err(invalid("timeout or grace period too large"));
+        }
+        if Instant::now().checked_add(self.expiry_interval).is_none() {
+            return Err(invalid("expiry interval is too large"));
+        }
+        if !(1..=MAX_EXPIRY_BATCH).contains(&self.expiry_batch_size) {
+            return Err(invalid("expiry batch size must be 1..=65536"));
         }
         if let Engine::Dedicated { queue_capacity } = self.engine
             && !(1..=MAX_CAPACITY).contains(&queue_capacity)
@@ -189,41 +223,78 @@ pub fn serve_with_engine(
 }
 
 enum Database {
-    Mutex(SharedState),
+    Mutex {
+        state: SharedState,
+        maintainer: Option<thread::JoinHandle<io::Result<()>>>,
+    },
     Dedicated(dedicated::Owner),
 }
 
 impl Database {
-    fn start(engine: Engine, handle: ShutdownHandle) -> io::Result<Self> {
-        Self::with_state(engine, ServerState::new(handle))
+    fn start(config: ServerConfig, handle: ShutdownHandle) -> io::Result<Self> {
+        let schedule = maintenance::Schedule::new(config.expiry_interval, config.expiry_batch_size);
+        Self::with_schedule(config.engine, ServerState::new(handle), schedule)
     }
 
+    #[cfg(test)]
     fn with_state(engine: Engine, state: ServerState) -> io::Result<Self> {
+        Self::with_schedule(engine, state, None)
+    }
+
+    fn with_schedule(
+        engine: Engine,
+        mut state: ServerState,
+        schedule: Option<maintenance::Schedule>,
+    ) -> io::Result<Self> {
         Ok(match engine {
-            Engine::Mutex => Self::Mutex(Arc::new(Mutex::new(state))),
+            Engine::Mutex => {
+                let handle = state.runtime.lifecycle.clone();
+                let pending = schedule
+                    .as_ref()
+                    .map(|_| Arc::new(AtomicBool::new(state.store.has_deadlines())));
+                state.has_deadlines = pending.clone();
+                let state = Arc::new(Mutex::new(state));
+                let maintainer = schedule
+                    .zip(pending)
+                    .map(|(schedule, pending)| {
+                        maintenance::start(state.clone(), handle, pending, schedule)
+                    })
+                    .transpose()?;
+                Self::Mutex { state, maintainer }
+            }
             Engine::Dedicated { queue_capacity } => {
-                Self::Dedicated(dedicated::Owner::start(queue_capacity, state)?)
+                Self::Dedicated(dedicated::Owner::start(queue_capacity, state, schedule)?)
             }
         })
     }
 
     fn worker(&self) -> io::Result<Worker> {
         match self {
-            Self::Mutex(state) => Ok(Worker::Mutex(state.clone())),
+            Self::Mutex { state, .. } => Ok(Worker::Mutex(state.clone())),
             Self::Dedicated(owner) => owner.session().map(Worker::Dedicated),
         }
     }
 
     fn failed(&self) -> bool {
         match self {
-            Self::Mutex(state) => state.is_poisoned(),
+            Self::Mutex { state, maintainer } => {
+                state.is_poisoned()
+                    || maintainer
+                        .as_ref()
+                        .is_some_and(thread::JoinHandle::is_finished)
+            }
             Self::Dedicated(owner) => owner.failed(),
         }
     }
 
     fn finish(self) -> io::Result<()> {
         match self {
-            Self::Mutex(state) => {
+            Self::Mutex { state, maintainer } => {
+                if let Some(worker) = maintainer {
+                    worker
+                        .join()
+                        .map_err(|_| io::Error::other("expiration worker panicked"))??;
+                }
                 drop(lock_state(&state)?);
                 Ok(())
             }
@@ -297,7 +368,7 @@ fn serve_source(
     mut next: impl FnMut() -> Option<io::Result<TcpStream>>,
     live: bool,
 ) -> io::Result<ShutdownOutcome> {
-    let database = match Database::start(config.engine, handle.clone()) {
+    let database = match Database::start(config, handle.clone()) {
         Ok(db) => db,
         Err(e) => {
             handle.shutdown();
@@ -341,6 +412,8 @@ fn serve_source(
         handle.shutdown();
     }
     let outcome = workers.finish(&handle, config.shutdown_grace);
+    // Finite input drains naturally. Stop maintenance once those workers end.
+    handle.shutdown();
     let engine_result = database.finish();
     handle.stopped();
     engine_result?;

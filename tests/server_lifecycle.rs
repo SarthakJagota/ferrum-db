@@ -92,6 +92,19 @@ impl Drop for Running {
 
 struct Client(BufReader<TcpStream>);
 impl Client {
+    fn call(&mut self, parts: &[&[u8]]) -> String {
+        let frame = Frame::Array(
+            parts
+                .iter()
+                .map(|p| Frame::BulkString(p.to_vec()))
+                .collect(),
+        );
+        let mut wire = Vec::new();
+        encode(&frame, &mut wire).unwrap();
+        self.send(&wire);
+        self.line()
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         self.0.get_mut().write_all(bytes).unwrap();
     }
@@ -442,5 +455,157 @@ fn shutdown_forces_slow_reader_and_stops_admission() {
         assert_eq!(out.clients.admitted, 2);
         assert_eq!(out.clients.write_timeouts, 0);
         drop(late);
+    }
+}
+
+#[test]
+fn active_expiry_progresses_under_tcp_traffic_with_both_engines() {
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+
+    for engine in ENGINES {
+        let server = Running::new(engine, 8, |c| {
+            c.expiry_interval = Duration::from_millis(10);
+            c.expiry_batch_size = 4;
+        });
+        let mut control = server.connect();
+        assert_eq!(control.call(&[b"SET", b"keep", b"persistent"]), "+OK\r\n");
+        assert_eq!(
+            control.call(&[b"SET", b"renew", b"old", b"PX", b"1500"]),
+            "+OK\r\n"
+        );
+        for i in 0..64 {
+            assert_eq!(
+                control.call(&[b"SET", format!("due-{i}").as_bytes(), b"x", b"PX", b"1500"]),
+                "+OK\r\n"
+            );
+        }
+        assert_eq!(control.call(&[b"DBSIZE"]), ":66\r\n");
+        let start = Barrier::new(5);
+        let stop = AtomicBool::new(false);
+        let deadline = Instant::now() + LIMIT;
+        let winners = thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4)
+                .map(|id| {
+                    let mut client = server.connect();
+                    let (start, stop) = (&start, &stop);
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut completed = 0;
+                        while !stop.load(Relaxed) && Instant::now() < deadline {
+                            if id % 2 == 0 {
+                                assert_eq!(client.call(&[b"GET", b"keep"]), "$10\r\n");
+                                assert_eq!(client.line(), "persistent\r\n");
+                            } else {
+                                assert_eq!(
+                                    client.call(&[
+                                        b"SET", b"renew", b"current", b"XX", b"PX", b"10000"
+                                    ]),
+                                    "+OK\r\n"
+                                );
+                            }
+                            completed += 1;
+                        }
+                        let reply =
+                            client.call(&[b"SET", b"due-0", b"winner", b"PX", b"10000", b"NX"]);
+                        assert!(matches!(reply.as_str(), "+OK\r\n" | "$-1\r\n"));
+                        (completed, reply == "+OK\r\n")
+                    })
+                })
+                .collect();
+            start.wait();
+            loop {
+                if control.call(&[b"DBSIZE"]) == ":2\r\n" {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{engine:?} did not reclaim unvisited keys"
+                );
+                thread::park_timeout(Duration::from_millis(4));
+            }
+            let stats = control.info(&["STATS"]);
+            assert!(stats.contains("\r\nexpired_keys:64\r\n"), "{stats}");
+            assert!(
+                stats.contains("\r\nferrumdb_active_expirations:64\r\n"),
+                "{stats}"
+            );
+            assert!(
+                stats.contains("\r\nferrumdb_lazy_expirations:0\r\n"),
+                "{stats}"
+            );
+            stop.store(true, Relaxed);
+            jobs.into_iter()
+                .map(|job| {
+                    let (completed, won) = job.join().unwrap();
+                    assert!(completed > 0);
+                    usize::from(won)
+                })
+                .sum::<usize>()
+        });
+        assert_eq!(winners, 1);
+        assert_eq!(control.call(&[b"GET", b"renew"]), "$7\r\n");
+        assert_eq!(control.line(), "current\r\n");
+        assert_eq!(control.call(&[b"DBSIZE"]), ":3\r\n");
+        assert!(!server.finish().grace_expired);
+    }
+}
+
+#[test]
+fn disabled_active_expiry_preserves_lazy_reclamation_over_tcp() {
+    for engine in ENGINES {
+        let server = Running::new(engine, 2, |c| c.expiry_interval = Duration::ZERO);
+        let mut client = server.connect();
+        assert_eq!(
+            client.call(&[b"SET", b"due", b"value", b"PX", b"10"]),
+            "+OK\r\n"
+        );
+        // Wait beyond the TTL and normal maintenance tick before checking the physical count.
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(client.call(&[b"DBSIZE"]), ":1\r\n");
+        assert!(
+            client
+                .info(&["STATS"])
+                .contains("\r\nferrumdb_expiration_cycles:0\r\n")
+        );
+        assert_eq!(client.call(&[b"GET", b"due"]), "$-1\r\n");
+        assert_eq!(client.call(&[b"DBSIZE"]), ":0\r\n");
+        assert!(
+            client
+                .info(&["STATS"])
+                .contains("\r\nferrumdb_lazy_expirations:1\r\n")
+        );
+        assert!(!server.finish().grace_expired);
+    }
+}
+
+#[test]
+fn shutdown_joins_both_engines_with_a_due_maintenance_backlog() {
+    for engine in ENGINES {
+        let server = Running::new(engine, 4, |c| {
+            c.expiry_interval = Duration::from_millis(25);
+            c.expiry_batch_size = 1;
+        });
+        let mut client = server.connect();
+        for i in 0..96 {
+            assert_eq!(
+                client.call(&[b"SET", format!("due-{i}").as_bytes(), b"x", b"PX", b"650"]),
+                "+OK\r\n"
+            );
+        }
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let stats = client.info(&["STATS"]);
+            if !stats.contains("\r\nferrumdb_active_expirations:0\r\n") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "expected a maintenance cycle");
+            thread::park_timeout(Duration::from_millis(2));
+        }
+        assert_ne!(client.call(&[b"DBSIZE"]), ":0\r\n");
+        assert!(!server.finish().grace_expired);
+        client.eof();
     }
 }

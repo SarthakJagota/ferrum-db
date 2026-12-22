@@ -13,6 +13,8 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --idle-timeout SECONDS  Read inactivity threshold (default 0, disabled)
   --write-timeout SECONDS Positive whole-response write deadline (default 30)
   --shutdown-grace SECONDS Positive drain window before socket closure (default 5)
+  --expiry-interval-ms MS Active expiration interval (default 100, 0 disables)
+  --expiry-batch-size COUNT Maximum removals per cycle, 1..=65536 (default 128)
   --interactive           Read shutdown or quit from local stdin
   --version               Print the version and exit
   --help                  Print this help and exit";
@@ -50,8 +52,15 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                 interactive = true;
                 continue;
             }
-            "--port" | "--engine" | "--queue-capacity" | "--max-clients" | "--idle-timeout"
-            | "--write-timeout" | "--shutdown-grace" => {}
+            "--port"
+            | "--engine"
+            | "--queue-capacity"
+            | "--max-clients"
+            | "--idle-timeout"
+            | "--write-timeout"
+            | "--shutdown-grace"
+            | "--expiry-interval-ms"
+            | "--expiry-batch-size" => {}
             _ => return Err(format!("unknown option {flag}")),
         }
         let value = args
@@ -94,6 +103,17 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             "--idle-timeout" => config.idle_timeout = seconds()?,
             "--write-timeout" => config.write_timeout = seconds()?,
             "--shutdown-grace" => config.shutdown_grace = seconds()?,
+            "--expiry-interval-ms" => {
+                config.expiry_interval = value
+                    .parse::<u64>()
+                    .map(Duration::from_millis)
+                    .map_err(|_| "expiry interval requires whole nonnegative milliseconds")?;
+            }
+            "--expiry-batch-size" => {
+                config.expiry_batch_size = value
+                    .parse()
+                    .map_err(|_| "expiry batch size must be 1..=65536")?;
+            }
             _ => return Err(format!("unknown option {flag}")),
         }
     }
@@ -251,6 +271,34 @@ mod tests {
             Ok(Some((65535, Engine::Dedicated { queue_capacity: 1 })))
         );
         assert_eq!(options("--version"), Ok(None));
+    }
+
+    #[test]
+    fn expiry_options_validate_and_zero_interval_disables_maintenance() {
+        let Action::Serve(defaults, _) = action("").unwrap() else {
+            panic!("expected server")
+        };
+        assert_eq!(defaults.expiry_interval, Duration::from_millis(100));
+        assert_eq!(defaults.expiry_batch_size, 128);
+        let Action::Serve(config, _) =
+            action("--expiry-batch-size 2 --expiry-interval-ms 0").unwrap()
+        else {
+            panic!("expected server")
+        };
+        assert!(config.expiry_interval.is_zero());
+        assert_eq!(config.expiry_batch_size, 2);
+        for bad in [
+            "--expiry-interval-ms",
+            "--expiry-interval-ms -1",
+            "--expiry-interval-ms 1.5",
+            "--expiry-interval-ms 18446744073709551616",
+            "--expiry-batch-size 0",
+            "--expiry-batch-size 65537",
+            "--expiry-batch-size xyz",
+            "--expiry-batch-size 4 --expiry-batch-size 2",
+        ] {
+            assert!(action(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

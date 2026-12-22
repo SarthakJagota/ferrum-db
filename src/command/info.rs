@@ -177,6 +177,23 @@ fn render(
             storage.rejected_conditional_writes
         )?;
         write!(out, "expired_keys:{}\r\n", storage.expired_keys)?;
+        for (name, count) in [
+            ("active_expirations", storage.active_expirations),
+            ("expiration_cycles", storage.expiration_cycles),
+            ("expiration_clock_errors", storage.expiration_clock_errors),
+        ] {
+            write!(out, "ferrumdb_{name}:{count}\r\n")?;
+        }
+        write!(
+            out,
+            "ferrumdb_expiration_index_entries:{}\r\n",
+            storage.expiration_index_entries
+        )?;
+        write!(
+            out,
+            "ferrumdb_expiration_index_key_capacity_bytes:{}\r\n",
+            storage.expiration_index_key_capacity_bytes
+        )?;
         write!(
             out,
             "ferrumdb_lazy_expirations:{}\r\n",

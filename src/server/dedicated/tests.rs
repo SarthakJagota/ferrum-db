@@ -39,7 +39,7 @@ fn call(session: &mut Session) -> io::Result<Frame> {
 #[test]
 fn abandoned_and_full_reply_slots_do_not_block_or_replay() {
     bounded(|| {
-        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
+        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128)), None).unwrap();
         let mut live = owner.session().unwrap();
         let (abandoned, gone) = mpsc::sync_channel(1);
         drop(gone);
@@ -75,7 +75,8 @@ fn capacity_one_applies_backpressure_then_drains_on_last_sender_drop() {
         };
         let blocked = thread::spawn(move || tx.send(pending).unwrap());
         // Starting the consumer releases the producer without polling.
-        let consumer = thread::spawn(move || run(rx, ServerState::new(ShutdownHandle::new(1))));
+        let consumer =
+            thread::spawn(move || run(rx, ServerState::new(ShutdownHandle::new(1)), None));
         assert_eq!(a.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(1));
         assert_eq!(b.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(2));
         blocked.join().unwrap();
@@ -131,7 +132,7 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
 
-        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
+        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128)), None).unwrap();
         let mut session = owner.session().unwrap();
         // Interpose a gate between submission and execution to avoid a TCP race.
         let (gate, pending) = mpsc::sync_channel(1);
@@ -163,7 +164,7 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
 fn repeated_finite_servers_join_and_start_with_fresh_state() {
     bounded(|| {
         for _ in 0..20 {
-            let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
+            let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128)), None).unwrap();
             let mut session = owner.session().unwrap();
             assert_eq!(call(&mut session).unwrap(), Frame::Integer(1));
             owner.shutdown().unwrap();
@@ -195,8 +196,18 @@ fn shutdown_behind_a_full_inbox_drains_admitted_work_and_ignores_abandoned_reply
         let control = handle.clone();
         let thread = thread::spawn(move || {
             let _lifetime = lifetime;
+            let mut state = ServerState::new(control);
+            let clock = state.store.manual_clock(0, 0);
+            state.execute(Frame::Array(
+                [b"SET".as_slice(), b"due", b"value", b"PX", b"1"]
+                    .into_iter()
+                    .map(|b| Frame::BulkString(b.to_vec()))
+                    .collect(),
+            ));
+            clock.store(1, std::sync::atomic::Ordering::Relaxed);
+            let schedule = Schedule::new(Duration::from_millis(1), 1);
             gate.recv_timeout(LIMIT).unwrap();
-            run(inbox, ServerState::new(control));
+            run(inbox, state, schedule);
         });
         let owner = Owner {
             sender,
@@ -224,6 +235,23 @@ fn shutdown_behind_a_full_inbox_drains_admitted_work_and_ignores_abandoned_reply
         assert!(handle.shutdown());
         open.send(()).unwrap();
         worker.join().unwrap();
+        let (reply, received) = mpsc::sync_channel(1);
+        owner
+            .sender
+            .send(Message::Execute(
+                Frame::Array(vec![
+                    Frame::BulkString(b"INFO".to_vec()),
+                    Frame::BulkString(b"STATS".to_vec()),
+                ]),
+                reply,
+            ))
+            .unwrap();
+        let Frame::BulkString(bytes) = received.recv_timeout(LIMIT).unwrap().frame else {
+            panic!("expected INFO");
+        };
+        let stats = String::from_utf8(bytes).unwrap();
+        assert!(stats.contains("\r\nferrumdb_active_expirations:0\r\n"));
+        assert!(stats.contains("\r\nferrumdb_expiration_index_entries:1\r\n"));
         owner.shutdown().unwrap();
     });
 }

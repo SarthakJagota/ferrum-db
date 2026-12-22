@@ -129,6 +129,15 @@ impl ShutdownHandle {
         }
     }
 
+    pub(crate) fn wait_for_shutdown(&self, timeout: Duration) -> bool {
+        let (state, _) = self
+            .0
+            .changed
+            .wait_timeout_while(self.lock(), timeout, |state| state.phase == Phase::Running)
+            .unwrap_or_else(|e| e.into_inner());
+        state.phase != Phase::Running
+    }
+
     pub(crate) fn admit(&self, port: Option<u16>) -> Admission {
         let mut state = self.lock();
         let State { phase, clients } = &mut *state;

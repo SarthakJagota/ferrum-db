@@ -1,5 +1,5 @@
 //! One bounded inbox per database, one reusable reply slot per worker.
-use super::{Frame, ServerState};
+use super::{Frame, ServerState, maintenance::Schedule};
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
@@ -26,12 +26,27 @@ fn stopped() -> io::Error {
     io::Error::other("database owner stopped; restart required")
 }
 
-fn run(inbox: Receiver<Message>, mut state: ServerState) {
-    for message in inbox {
+fn run(inbox: Receiver<Message>, mut state: ServerState, mut schedule: Option<Schedule>) {
+    loop {
+        let message = if let Some(schedule) = &schedule
+            && !state.runtime.lifecycle.draining()
+        {
+            match inbox.recv_timeout(schedule.remaining()) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match inbox.recv() {
+                Ok(message) => Some(message),
+                Err(_) => break,
+            }
+        };
         match message {
-            Message::ProtocolError => state.runtime.protocol_error(),
-            Message::Shutdown => break,
-            Message::Execute(request, reply) => {
+            None => {}
+            Some(Message::ProtocolError) => state.runtime.protocol_error(),
+            Some(Message::Shutdown) => break,
+            Some(Message::Execute(request, reply)) => {
                 #[cfg(feature = "lock-metrics")]
                 let began = Instant::now();
                 let frame = state.execute(request);
@@ -52,6 +67,14 @@ fn run(inbox: Receiver<Message>, mut state: ServerState) {
                 drop(result);
             }
         }
+        // A full inbox may never time out. Check the schedule after every message too.
+        if let Some(schedule) = &mut schedule
+            && schedule.remaining().is_zero()
+            && !state.runtime.lifecycle.draining()
+        {
+            state.expire_due(schedule.batch_size);
+            schedule.restart();
+        }
     }
 }
 
@@ -62,7 +85,11 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn start(capacity: usize, state: ServerState) -> io::Result<Self> {
+    pub(super) fn start(
+        capacity: usize,
+        state: ServerState,
+        schedule: Option<Schedule>,
+    ) -> io::Result<Self> {
         let (sender, inbox) = mpsc::sync_channel(capacity);
         let lifetime = Arc::new(());
         let alive = Arc::downgrade(&lifetime);
@@ -70,7 +97,7 @@ impl Owner {
             .name("ferrumdb-owner".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                run(inbox, state);
+                run(inbox, state, schedule);
             })
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start database owner: {e}")))?;
         Ok(Self {
