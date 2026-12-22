@@ -162,10 +162,18 @@ def verify_expiration(client, key):
     check("SET binary expiration key", client.set(key, b"value"), True)
     check("TTL persistent", client.ttl(key), -1)
     check("PEXPIRE GT rejects persistent key", client.pexpire(key, 60_000, gt=True), False)
+    check("PEXPIRE XX LT rejects persistent key", client.pexpire(key, 60_000, xx=True, lt=True), False)
+    check("PEXPIRE LT accepts persistent key", client.pexpire(key, 60_000, lt=True), True)
+    check("PERSIST after PEXPIRE LT", client.persist(key), True)
     check("EXPIRE NX", client.expire(key, 60, nx=True), True)
     check("EXPIRE NX rejects volatile key", client.expire(key, 80, nx=True), False)
     check("PEXPIRE XX GT", client.pexpire(key, 120_000, xx=True, gt=True), True)
     check("EXPIRE XX LT", client.expire(key, 30, xx=True, lt=True), True)
+    check("Mixed-case repeated XX", client.execute_command("pExPiRe", key, 30_000, "xX", "XX"), True)
+    error(client, "NX and XX, GT or LT options at the same time are not compatible",
+          "EXPIRE", key, 1, "NX", "GT")
+    error(client, "GT and LT options at the same time are not compatible",
+          "PEXPIRE", key, 1, "GT", "LT")
     remaining = client.pttl(key)
     print(f"PTTL volatile -> {remaining!r}")
     if not 0 < remaining <= 30_000:
@@ -175,9 +183,15 @@ def verify_expiration(client, key):
     check("PERSIST repeated", client.persist(key), False)
     check("PTTL after PERSIST", client.pttl(key), -1)
     check("GET after PERSIST", client.get(key), b"value")
-    check("PEXPIRE zero deletes", client.pexpire(key, 0), True)
+    before = client.info("stats")
+    check("PEXPIRE zero GT rejects persistent key", client.pexpire(key, 0, gt=True), False)
+    check("PEXPIRE zero LT deletes persistent key", client.pexpire(key, 0, lt=True), True)
     check("PTTL after deletion", client.pttl(key), -2)
     check("GET after deletion", client.get(key), None)
+    after = client.info("stats")
+    check("Immediate expiration count delta", after["expired_keys"] - before["expired_keys"], 1)
+    check("Explicit deletions after immediate expiration", after["ferrumdb_successful_deletions"],
+          before["ferrumdb_successful_deletions"])
 
 
 def verify_set_expiration(client, key):

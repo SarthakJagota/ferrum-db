@@ -609,3 +609,179 @@ fn shutdown_joins_both_engines_with_a_due_maintenance_backlog() {
         client.eof();
     }
 }
+
+#[test]
+fn expiration_coexists_with_atomic_tcp_reads_writes_and_recreation() {
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+
+    for engine in ENGINES {
+        let server = Running::new(engine, 8, |config| {
+            config.expiry_interval = Duration::from_millis(10);
+            config.expiry_batch_size = 8;
+        });
+        let mut control = server.connect();
+        for key in [b"watch".as_slice(), b"counter"] {
+            assert_eq!(
+                control.call(&[b"SET", key, b"99", b"PX", b"1500"]),
+                "+OK\r\n"
+            );
+        }
+        for i in 0..128 {
+            let key = format!("unvisited:{i}");
+            assert_eq!(
+                control.call(&[b"SET", key.as_bytes(), b"v", b"PX", b"1500"]),
+                "+OK\r\n"
+            );
+        }
+        for key in [b"append".as_slice(), b"refresh", b"churn"] {
+            assert_eq!(
+                control.call(&[b"SET", key, b"s", b"PX", b"30000"]),
+                "+OK\r\n"
+            );
+        }
+        assert_eq!(control.call(&[b"MSET", b"a", b"0", b"b", b"0"]), "+OK\r\n");
+        assert_eq!(control.call(&[b"DBSIZE"]), ":135\r\n");
+
+        let gate = Barrier::new(5);
+        let stop = AtomicBool::new(false);
+        let until = Instant::now() + LIMIT;
+        let mut outcomes = thread::scope(|scope| {
+            let sessions: Vec<_> = (0..4).map(|id| (id, server.connect())).collect();
+            let jobs: Vec<_> = sessions
+                .into_iter()
+                .map(|(id, mut client)| {
+                    let (gate, stop) = (&gate, &stop);
+                    scope.spawn(move || {
+                        let (mut turns, mut persisted) = (0, 0);
+                        gate.wait();
+                        while !stop.load(Relaxed) && Instant::now() < until {
+                            match id {
+                                0 => {
+                                    match client.call(&[b"GET", b"watch"]).as_str() {
+                                        "$2\r\n" => assert_eq!(client.line(), "99\r\n"),
+                                        "$-1\r\n" => {}
+                                        reply => panic!("unexpected GET reply {reply:?}"),
+                                    }
+                                    assert_eq!(client.call(&[b"MGET", b"a", b"b"]), "*2\r\n");
+                                    assert_eq!(client.line(), "$1\r\n");
+                                    let a = client.line();
+                                    assert_eq!(client.line(), "$1\r\n");
+                                    assert_eq!(a, client.line(), "MGET observed a torn MSET");
+                                    match client.call(&[b"GET", b"churn"]).as_str() {
+                                        "$1\r\n" => assert_eq!(client.line(), "s\r\n"),
+                                        "$-1\r\n" => {}
+                                        reply => panic!("unexpected generated value {reply:?}"),
+                                    }
+                                }
+                                1 => {
+                                    let value = [b'0' + (turns % 10) as u8];
+                                    assert_eq!(
+                                        client.call(&[b"MSET", b"a", &value, b"b", &value]),
+                                        "+OK\r\n"
+                                    );
+                                }
+                                2 => {
+                                    assert_eq!(
+                                        client.call(&[b"APPEND", b"append", b"x"]),
+                                        format!(":{}\r\n", turns + 2)
+                                    );
+                                    assert_eq!(
+                                        client.call(&[b"PEXPIRE", b"refresh", b"30000"]),
+                                        ":1\r\n"
+                                    );
+                                }
+                                3 => {
+                                    match client.call(&[b"PERSIST", b"refresh"]).as_str() {
+                                        ":1\r\n" => persisted += 1,
+                                        ":0\r\n" => {}
+                                        reply => panic!("unexpected PERSIST reply {reply:?}"),
+                                    }
+                                    assert_eq!(client.call(&[b"DEL", b"churn"]), ":1\r\n");
+                                    assert_eq!(
+                                        client.call(&[
+                                            b"SET", b"churn", b"s", b"PX", b"30000", b"NX"
+                                        ]),
+                                        "+OK\r\n"
+                                    );
+                                }
+                                _ => unreachable!(),
+                            }
+                            turns += 1;
+                        }
+                        let increment = client.call(&[b"INCR", b"counter"]);
+                        let winner = client.call(&[
+                            b"SET",
+                            b"unvisited:0",
+                            b"winner",
+                            b"PX",
+                            b"30000",
+                            b"NX",
+                        ]);
+                        assert!(matches!(winner.as_str(), "+OK\r\n" | "$-1\r\n"));
+                        (increment, winner == "+OK\r\n", id, turns, persisted)
+                    })
+                })
+                .collect();
+            gate.wait();
+            loop {
+                let stats = control.info(&["STATS"]);
+                if stats.contains("\r\nexpired_keys:130\r\n") {
+                    assert!(
+                        stats.contains("\r\nferrumdb_active_expirations:129\r\n")
+                            || stats.contains("\r\nferrumdb_active_expirations:130\r\n")
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "maintenance stalled on {engine:?}: {stats}"
+                );
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            // Only churn is allowed to be temporarily absent between DEL and SET.
+            assert!(matches!(
+                control.call(&[b"DBSIZE"]).as_str(),
+                ":4\r\n" | ":5\r\n"
+            ));
+            stop.store(true, Relaxed);
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        outcomes.sort_unstable();
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(|row| row.0.as_str())
+                .collect::<Vec<_>>(),
+            [":1\r\n", ":2\r\n", ":3\r\n", ":4\r\n"]
+        );
+        assert_eq!(outcomes.iter().filter(|row| row.1).count(), 1);
+        assert!(outcomes.iter().all(|row| row.3 > 0));
+        assert!(outcomes.iter().any(|row| row.4 > 0));
+        let appended = outcomes.iter().find(|row| row.2 == 2).unwrap().3;
+        assert_eq!(
+            control.call(&[b"STRLEN", b"append"]),
+            format!(":{}\r\n", appended + 1)
+        );
+        let remaining = control.call(&[b"PTTL", b"append"]);
+        assert!(
+            remaining
+                .trim_start_matches(':')
+                .trim()
+                .parse::<i64>()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(control.call(&[b"DBSIZE"]), ":7\r\n");
+        assert!(
+            control
+                .info(&["STATS"])
+                .contains("\r\nexpired_keys:130\r\n")
+        );
+        assert!(!server.finish().grace_expired);
+    }
+}

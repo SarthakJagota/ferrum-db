@@ -189,3 +189,135 @@ fn maintenance_retries_after_clock_failure_and_handles_wall_clock_changes() {
     assert_eq!(store.stats().expiration_cycles, 3);
     assert_eq!(store.stats().expiration_clock_errors, 1);
 }
+
+#[test]
+fn metadata_stress_replaces_deadlines_100000_times_without_accumulating_entries() {
+    let mut store = Store::new();
+    let clock = store.manual_clock(1, 0);
+    let key = b"\xffhot\0";
+    store.set(b"control".to_vec(), Value::String(b"persistent".to_vec()));
+    set(&mut store, key, b"2");
+
+    for deadline in 3..=100_002 {
+        store.set_expiry(key, Expiry::At(deadline)).unwrap();
+        let stats = store.stats();
+        assert_eq!(stats.expiration_index_entries, 1);
+        assert_eq!(stats.expiration_index_key_capacity_bytes, key.len());
+    }
+    assert_eq!(store.deadlines.records().next().unwrap().0.get(), 100_002);
+    clock.store(100_001, Relaxed);
+    assert_eq!(store.expire_due(64), Ok(0));
+
+    for _ in 0..10_000 {
+        assert_eq!(send(&mut store, &[b"PERSIST", key]), Frame::Integer(1));
+        assert_eq!(store.stats().expiration_index_entries, 0);
+        assert_eq!(store.stats().expiration_index_key_capacity_bytes, 0);
+        assert_eq!(
+            send(&mut store, &[b"EXPIRE", key, b"100", b"NX"]),
+            Frame::Integer(1)
+        );
+        assert_eq!(
+            send(&mut store, &[b"SET", key, b"new-value", b"KEEPTTL"]),
+            Frame::SimpleString("OK".into())
+        );
+        assert_eq!(store.deadlines.records().next().unwrap().0.get(), 200_001);
+        assert_eq!(send(&mut store, &[b"DEL", key]), Frame::Integer(1));
+        assert_eq!(store.stats().expiration_index_entries, 0);
+        set(&mut store, key, b"300000");
+        assert_eq!(store.stats().expiration_index_entries, 1);
+        assert_eq!(store.stats().expiration_index_key_capacity_bytes, key.len());
+    }
+    clock.store(200_001, Relaxed);
+    assert_eq!(store.expire_due(64), Ok(0));
+    assert_eq!(store.stats().key_count, 2);
+    clock.store(300_000, Relaxed);
+    assert_eq!(store.expire_due(64), Ok(1));
+    let stats = store.stats();
+    assert_eq!(stats.key_count, 1);
+    assert_eq!(stats.expiration_index_entries, 0);
+    assert_eq!(stats.expiration_index_key_capacity_bytes, 0);
+    assert_eq!(stats.successful_deletions, 10_000);
+    assert_eq!(stats.active_expirations, 1);
+    assert_eq!(stats.lazy_expirations, 0);
+    assert!(store.contains_key(b"control"));
+    println!(
+        "100000 deadline replacements, 10000 persist/expire/overwrite/delete/recreate rounds; index returned to zero"
+    );
+}
+
+#[test]
+fn active_reliability_drains_aligned_and_distributed_deadlines_in_bounded_batches() {
+    const KEYS: u32 = 4096;
+    const COHORT: u32 = 64;
+    const BUDGET: usize = 37;
+    let mut store = Store::new();
+    let clock = store.manual_clock(1, 0);
+    for i in 0..32u8 {
+        store.set(vec![i], Value::String(vec![b'p']));
+    }
+
+    // One burst, plus 64 cohorts with a different deadline per cohort.
+    for i in 0..KEYS {
+        let key = i.to_le_bytes();
+        set(&mut store, &key, b"10");
+        let key = (KEYS + i).to_le_bytes();
+        store.set(key.to_vec(), Value::String(b"distributed".to_vec()));
+        store
+            .set_expiry(&key, Expiry::At(u64::from(20 + i / COHORT)))
+            .unwrap();
+    }
+    let before = store.stats();
+    assert_eq!(before.key_count, 32 + (2 * KEYS) as usize);
+    assert_eq!(
+        before.expiration_index_key_capacity_bytes,
+        (8 * KEYS) as usize
+    );
+    clock.store(10, Relaxed);
+
+    let drain = |store: &mut Store, expected: usize| {
+        let physical = store.len();
+        let mut removed = 0;
+        loop {
+            let batch = store.expire_due(BUDGET).unwrap();
+            assert!(batch <= BUDGET);
+            removed += batch;
+            assert_eq!(store.len(), physical - removed);
+            if batch < BUDGET {
+                break;
+            }
+        }
+        assert_eq!(removed, expected);
+    };
+    drain(&mut store, KEYS as usize);
+
+    // Move a quarter of the distributed keys past their original cohorts.
+    for i in (0..KEYS).step_by(4) {
+        let key = (KEYS + i).to_le_bytes();
+        set(&mut store, &key, b"200");
+    }
+    for cohort in 0..KEYS / COHORT {
+        clock.store(u64::from(20 + cohort), Relaxed);
+        drain(&mut store, (COHORT * 3 / 4) as usize);
+    }
+    assert_eq!(store.len(), 32 + (KEYS / 4) as usize);
+    clock.store(199, Relaxed);
+    drain(&mut store, 0);
+    clock.store(200, Relaxed);
+    drain(&mut store, (KEYS / 4) as usize);
+    let after = store.stats();
+    assert_eq!(after.key_count, 32);
+    assert_eq!(after.expiration_index_entries, 0);
+    assert_eq!(after.expiration_index_key_capacity_bytes, 0);
+    assert_eq!(after.dataset_bytes(), 64);
+    assert_eq!(after.peak_dataset_bytes, before.peak_dataset_bytes);
+    assert_eq!(after.active_expirations, u64::from(2 * KEYS));
+    assert_eq!(after.expired_keys, after.active_expirations);
+    assert_eq!(after.lazy_expirations, 0);
+    for i in 0..32u8 {
+        assert_eq!(store.get(&[i]), Some(&Value::String(vec![b'p'])));
+    }
+    println!(
+        "{} active removals across {} cycles; budget={BUDGET}, lazy=0, persistent=32",
+        after.active_expirations, after.expiration_cycles
+    );
+}
