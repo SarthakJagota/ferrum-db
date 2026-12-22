@@ -3,6 +3,7 @@ use crate::protocol::{decode, encode};
 use crate::storage::Value;
 
 mod batches;
+mod expiration;
 mod info;
 mod integers;
 mod strings_and_size;

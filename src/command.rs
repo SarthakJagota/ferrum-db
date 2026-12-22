@@ -4,6 +4,7 @@ use crate::protocol::Frame;
 use crate::runtime::Runtime;
 use crate::storage::{StorageError, Store};
 
+mod expiration;
 mod info;
 mod integers;
 mod strings;
@@ -104,6 +105,8 @@ pub(crate) fn execute_with_runtime(
         info::execute(args.as_slice(), store, runtime)
     } else if let Some(command) = integers::IntegerCommand::identify(&name) {
         command.execute(store, args)
+    } else if let Some(command) = expiration::ExpirationCommand::identify(&name) {
+        command.execute(store, args.as_slice())
     } else {
         // Never interpolate arbitrary command bytes into a single-line error.
         Frame::Error("ERR unknown command".into())

@@ -2,7 +2,7 @@
 
 ## Phase 7A internal expiration
 
-Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Public expiration commands and active cleanup remain future work.
+Each entry holds an optional absolute Unix millisecond deadline. The [expiration design](expiration.md) covers clock failures, ownership, the lookup lifecycle and accounting. Operations that touch keys sample time at most once under exclusive database access. Keyed reads need a mutable store for lazy reclamation. MGET completes cleanup before borrowing values. Phase 7B exposes EXPIRE, PEXPIRE, TTL, PTTL and PERSIST through this store. Active cleanup remains future work.
 
 ## Phase 6E bounded server lifecycle
 
@@ -297,7 +297,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no persistence, public TTL command, eviction or enforced dataset memory budget. SET supports only NX and XX options.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, active expiration, eviction or enforced dataset memory budget. SET supports only NX and XX options.
 
 ### Verification
 

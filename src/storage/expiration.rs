@@ -1,4 +1,5 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
+use super::stats::Accounting;
 use super::{Entry, Store};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) enum TimeError {
     BeforeEpoch,
     Overflow,
+    DeadlineOutOfRange,
 }
 
 fn unix_ms(time: SystemTime) -> Result<u64, TimeError> {
@@ -53,11 +55,40 @@ pub(crate) enum Lifetime {
     Volatile { deadline_ms: u64, remaining_ms: u64 },
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) enum Expiry {
     At(u64),
     After(u64),
     Remove,
+}
+
+pub(crate) enum ExpireCondition {
+    Always,
+    Persistent,
+    Volatile,
+    Later,
+    Earlier { require_deadline: bool },
+}
+
+impl ExpireCondition {
+    fn accepts(self, current: Option<NonZeroU64>, proposed: Option<NonZeroU64>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Persistent => current.is_none(),
+            Self::Volatile => current.is_some(),
+            Self::Later => current.is_some() && proposed > current,
+            Self::Earlier { require_deadline } => match current {
+                Some(_) => proposed < current,
+                None => !require_deadline,
+            },
+        }
+    }
+}
+
+fn update_deadline(entry: &mut Entry, accounting: &mut Accounting, deadline: Option<NonZeroU64>) {
+    accounting.volatile -= usize::from(entry.expires_at.is_some());
+    entry.expires_at = deadline;
+    accounting.volatile += usize::from(deadline.is_some());
 }
 
 pub(super) enum Removal {
@@ -122,8 +153,6 @@ impl Store {
     }
 }
 
-// The internal metadata interface has no public command callers in Phase 7A.
-#[cfg_attr(not(test), allow(dead_code))]
 impl Store {
     pub(crate) fn lifetime(&mut self, key: &[u8]) -> Result<Lifetime, TimeError> {
         let now = self.clock.now()?;
@@ -134,6 +163,54 @@ impl Store {
             .map_or(Lifetime::Missing, |e| e.lifetime(now)))
     }
 
+    pub(crate) fn expire_after(
+        &mut self,
+        key: &[u8],
+        milliseconds: i64,
+        condition: ExpireCondition,
+    ) -> Result<bool, TimeError> {
+        let now = self.clock.now()?;
+        let signed_now = i64::try_from(now).map_err(|_| TimeError::Overflow)?;
+        let deadline = signed_now
+            .checked_add(milliseconds)
+            .ok_or(TimeError::DeadlineOutOfRange)?;
+        // A due proposal compares below every live deadline. A missing
+        // current deadline is handled separately as an infinite lifetime.
+        let proposed = if deadline > signed_now {
+            NonZeroU64::new(deadline as u64)
+        } else {
+            None
+        };
+
+        self.expire_if_needed(key, Some(now));
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Ok(false);
+        };
+        if !condition.accepts(entry.expires_at, proposed) {
+            return Ok(false);
+        }
+        if proposed.is_none() {
+            self.reclaim(key, Removal::Immediate);
+        } else {
+            update_deadline(entry, &mut self.accounting, proposed);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn persist(&mut self, key: &[u8]) -> Result<bool, TimeError> {
+        let now = self.clock.now()?;
+        self.expire_if_needed(key, Some(now));
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Ok(false);
+        };
+        if entry.expires_at.is_none() {
+            return Ok(false);
+        }
+        update_deadline(entry, &mut self.accounting, None);
+        Ok(true)
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_expiry(&mut self, key: &[u8], expiry: Expiry) -> Result<Lifetime, TimeError> {
         let now = self.clock.now()?;
         let deadline = match expiry {
@@ -151,9 +228,7 @@ impl Store {
         }
         // Zero is already due at every valid Unix timestamp.
         let next = deadline.and_then(NonZeroU64::new);
-        self.accounting.volatile -= usize::from(entry.expires_at.is_some());
-        entry.expires_at = next;
-        self.accounting.volatile += usize::from(next.is_some());
+        update_deadline(entry, &mut self.accounting, next);
         Ok(entry.lifetime(now))
     }
 }

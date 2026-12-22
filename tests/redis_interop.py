@@ -133,6 +133,7 @@ def verify(port, version):
         check("Command errors", stats["ferrumdb_command_errors"], 4)
         check("Storage failures", stats["ferrumdb_failed_mutations"], 2)
         check("Protocol errors", stats["ferrumdb_protocol_errors"], 0)
+        verify_expiration(client, prefix + b"ttl:\0\xff")
 
     with redis.Redis(**options, driver_info=None) as client:
         check("GET after reconnect", client.get(empty), binary)
@@ -150,6 +151,31 @@ def verify(port, version):
         error(client, "unknown command", "CLIENT", "SETINFO", "LIB-NAME", "probe")
         error(client, "unknown command", "HELLO", 2)
         check("PING after unsupported commands", client.ping(), True)
+
+
+def verify_expiration(client, key):
+    check("TTL missing", client.ttl(key), -2)
+    check("PTTL missing", client.pttl(key), -2)
+    check("PERSIST missing", client.persist(key), False)
+    check("SET binary expiration key", client.set(key, b"value"), True)
+    check("TTL persistent", client.ttl(key), -1)
+    check("PEXPIRE GT rejects persistent key", client.pexpire(key, 60_000, gt=True), False)
+    check("EXPIRE NX", client.expire(key, 60, nx=True), True)
+    check("EXPIRE NX rejects volatile key", client.expire(key, 80, nx=True), False)
+    check("PEXPIRE XX GT", client.pexpire(key, 120_000, xx=True, gt=True), True)
+    check("EXPIRE XX LT", client.expire(key, 30, xx=True, lt=True), True)
+    remaining = client.pttl(key)
+    print(f"PTTL volatile -> {remaining!r}")
+    if not 0 < remaining <= 30_000:
+        raise AssertionError(f"expected a live deadline up to 30000 ms, received {remaining!r}")
+    check("INFO KEYSPACE records one deadline", client.info("keyspace")["db0"]["expires"], 1)
+    check("PERSIST volatile", client.persist(key), True)
+    check("PERSIST repeated", client.persist(key), False)
+    check("PTTL after PERSIST", client.pttl(key), -1)
+    check("GET after PERSIST", client.get(key), b"value")
+    check("PEXPIRE zero deletes", client.pexpire(key, 0), True)
+    check("PTTL after deletion", client.pttl(key), -2)
+    check("GET after deletion", client.get(key), None)
 
 
 def verify_idle(port):
@@ -175,4 +201,4 @@ if __name__ == "__main__":
             verify(tcp_port, package_version)
         with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
             verify_idle(tcp_port)
-    print("All 16 FerrumDB commands verified on both engines. Isolated servers stopped.")
+    print("All 21 FerrumDB commands verified on both engines. Isolated servers stopped.")

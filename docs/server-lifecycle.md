@@ -1,6 +1,6 @@
 # FerrumDB server lifecycle
 
-Phase 6E bounds the number of client workers, tracks their lifetimes and provides a local drain operation. Both the default mutex and experimental dedicated engine use the same policy. The server still has 16 commands and no persistence.
+Phase 6E bounds the number of client workers, tracks their lifetimes and provides a local drain operation. Both the default mutex and experimental dedicated engine use the same policy. Both engines share the public command dispatcher.
 
 ## Configuration
 

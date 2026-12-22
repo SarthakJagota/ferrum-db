@@ -26,6 +26,11 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 | `STRLEN key` | Integer byte length | — | Missing and empty both return zero | Passed multibyte UTF-8 |
 | `DBSIZE` | Integer physical key count | — | db0 only. No SELECT | Passed populated and empty counts |
 | `INFO [section ...]` | Bulk text with CRLF delimiters | SERVER, CLIENTS, MEMORY, STATS, KEYSPACE, DEFAULT, ALL, EVERYTHING, multiple selectors | Five sections only. Unknown names ignored. No fabricated Redis version or process memory fields | Passed parsed values, filters, aliases, empty and populated keyspace |
+| `EXPIRE key seconds [options]` | Integer 1 or 0 | NX, XX, GT, LT | Signed 64-bit input and checked deadline arithmetic | Passed assignment, rejection and combined conditions |
+| `PEXPIRE key milliseconds [options]` | Integer 1 or 0 | Same options as EXPIRE | Applicable nonpositive durations remove the key immediately | Passed assignment, combined conditions and immediate removal |
+| `TTL key` | Integer seconds, -1 or -2 | Half-second rounding up | FerrumDB treats the exact deadline as expired | Passed missing and persistent states |
+| `PTTL key` | Integer milliseconds, -1 or -2 | Millisecond precision | Same deadline boundary as TTL | Passed live, persistent and missing states |
+| `PERSIST key` | Integer 1 or 0 | Clears a live deadline | Keeps the value and returns 0 if no live deadline exists | Passed removal, repeat and missing-key cases |
 
 ## Protocol and limits
 
@@ -34,8 +39,8 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 - Incoming bulk strings are capped at 16 MiB and complete requests at 32 MiB. The [decoder limits](architecture.md#decoder-limits) also bound lines, arrays, nesting and node count.
 - The [stored string limit](architecture.md#enforcing-a-stored-value-limit) and [MGET response budget](architecture.md#mget-response-budget) are FerrumDB policies. They do not define the Redis limits. There is no total memory budget.
 - A valid frame with a command error gets a bounded error and the connection remains usable. Bad framing closes that client after a best-effort error. Unknown command errors omit the supplied name.
-- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Unvisited expired records remain in DBSIZE and INFO until cleanup. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`. See [internal expiration](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
-- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, public expiration commands, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
+- [INFO](https://redis.io/docs/latest/commands/info/) reports FerrumDB-specific measurements. Empty keyspace has the header and no db0 row. `expires` counts all stored deadlines. Unvisited expired records remain in DBSIZE and INFO until cleanup. `avg_ttl=0` appears only when no deadlines exist. STATS includes `expired_keys`, `ferrumdb_lazy_expirations`, `ferrumdb_volatile_keys` and `ferrumdb_persistent_keys`. See [expiration semantics and clock errors](expiration.md). [Counter definitions](architecture.md#when-counters-advance) explain why the snapshot excludes the current INFO command.
+- Inline requests, RESP3, authentication, TLS, HELLO, CLIENT, SELECT, MULTI, EXEC, WATCH, SET expiration options, active expiration, eviction, persistence and replication are unavailable. Future work appears in the [roadmap](../README.md#roadmap).
 
 ## Client limits and local shutdown
 
@@ -47,7 +52,7 @@ There is no CLIENT LIST, CLIENT KILL or network SHUTDOWN command. Type `quit` or
 
 ## Reproduce the independent check
 
-Use the [isolated environment instructions](../README.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 16 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
+Use the [isolated environment instructions](../README.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 21 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
 
 Use `redis.Redis(host="127.0.0.1", port=port, db=0, protocol=2, driver_info=None, decode_responses=False, max_connections=1)` with the verified redis-py version. Each pool has one connection. The original check opens clients in sequence to isolate handshake and reconnect counters. A non-transactional pipeline returned `[True, 42, b"42", 7, 7, 3]` after SET, INCR, GET, APPEND, STRLEN and DBSIZE.
 

@@ -1,6 +1,6 @@
 # FerrumDB execution engines
 
-Phase 6D keeps **mutex** as the default. **Dedicated** is an experimental way to serialize the same 16 commands. Both engines run entirely in memory and lose all state on process exit. Neither is production ready.
+Phase 6D keeps **mutex** as the default. **Dedicated** is an experimental way to serialize the same commands. Both engines run entirely in memory and lose all state on process exit. Neither is production ready.
 
 **Recommendation C — keep dedicated experimental.** All 30 primary throughput medians favored mutex. Dedicated gave much more even progress and shorter extreme stalls at high concurrency. The costs were lower throughput, higher typical latency and more coordination. See the [full comparison and charts](../benchmarks/results/engine_comparison/report.md) and the [decision](#decision).
 
