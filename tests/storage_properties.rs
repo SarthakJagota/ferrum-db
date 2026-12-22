@@ -229,8 +229,10 @@ proptest! {
         for k in &keys {
             prop_assert_eq!(store.get(k), singles.get(k));
         }
-        let expected: Vec<_> = reads.iter().map(|&i| singles.get(&keys[i])).collect();
-        prop_assert_eq!(store.mget(&select(&keys, &reads)), expected);
+        let actual = store.mget(&select(&keys, &reads));
+        for (value, &i) in actual.into_iter().zip(&reads) {
+            prop_assert_eq!(value, singles.get(&keys[i]));
+        }
     }
 
     #[test]

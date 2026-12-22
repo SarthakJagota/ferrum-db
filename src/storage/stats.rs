@@ -11,6 +11,12 @@ mod tests;
 pub struct StorageStats {
     /// Distinct keys (the current number of map entries).
     pub key_count: usize,
+    /// Stored entries with a deadline, including unvisited expired keys.
+    pub volatile_keys: usize,
+    /// Deadline removals, including immediate expiration during assignment.
+    pub expired_keys: u64,
+    /// Deadline removals caused by a later keyed access.
+    pub lazy_expirations: u64,
     /// Sum of stored key lengths in bytes.
     pub key_bytes: usize,
     /// Sum of stored payload lengths in bytes.
@@ -34,6 +40,11 @@ pub struct StorageStats {
 }
 
 impl StorageStats {
+    /// Stored keys without a deadline.
+    pub fn persistent_keys(&self) -> usize {
+        self.key_count - self.volatile_keys
+    }
+
     /// Logical key and payload bytes.
     pub fn dataset_bytes(&self) -> usize {
         self.key_bytes + self.value_bytes
@@ -56,6 +67,9 @@ impl Store {
         let a = &self.accounting;
         StorageStats {
             key_count: self.entries.len(),
+            volatile_keys: a.volatile,
+            expired_keys: a.expired,
+            lazy_expirations: a.lazy,
             map_capacity: self.entries.capacity(),
             key_bytes: a.keys.len,
             value_bytes: a.values.len,
@@ -78,6 +92,9 @@ pub(super) struct Accounting {
     keys: Bytes,
     values: Bytes,
     peak: usize,
+    pub(super) volatile: usize,
+    expired: u64,
+    lazy: u64,
     writes: u64,
     deletions: u64,
     rejected: u64,
@@ -138,13 +155,23 @@ impl Accounting {
         self.peak = self.peak.max(self.keys.len + self.values.len);
     }
 
-    pub(super) fn deleted(&mut self, key: &Vec<u8>, value: &Value) {
+    pub(super) fn removed(&mut self, key: &Vec<u8>, entry: &super::Entry, cause: super::Removal) {
         self.keys.remove(Bytes::of(key));
-        self.values.remove(value.usage());
-        self.deletions = self.deletions.saturating_add(1);
+        self.values.remove(entry.value.usage());
+        self.volatile -= usize::from(entry.expires_at.is_some());
+        match cause {
+            super::Removal::Explicit => self.deletions = self.deletions.saturating_add(1),
+            super::Removal::Immediate | super::Removal::Lazy => {
+                self.expired = self.expired.saturating_add(1);
+                if matches!(cause, super::Removal::Lazy) {
+                    self.lazy = self.lazy.saturating_add(1);
+                }
+            }
+        }
     }
 
     pub(super) fn cleared(&mut self, count: usize) {
+        self.volatile = 0;
         self.keys = Bytes::default();
         self.values = Bytes::default();
         self.deletions = self.deletions.saturating_add(count as u64);

@@ -52,6 +52,7 @@ impl Store {
         key: Vec<u8>,
         calculate: impl FnOnce(i64) -> Option<i64>,
     ) -> Result<i64, StorageError> {
+        self.expire_if_needed(&key, self.operation_time());
         let slot = self.entries.entry(key);
         let current = match &slot {
             MapEntry::Vacant(_) => Ok(0),
@@ -64,17 +65,42 @@ impl Store {
         let result = current
             .and_then(|n| calculate(n).ok_or(StorageError::IntegerOverflow))
             .inspect_err(|_| self.accounting.failed())?;
-        write_entry(
-            slot,
-            Value::String(result.to_string().into_bytes()),
-            &mut self.accounting,
-        );
+        let value = Value::String(result.to_string().into_bytes());
+        match slot {
+            slot @ MapEntry::Vacant(_) => {
+                write_entry(slot, value, &mut self.accounting);
+            }
+            MapEntry::Occupied(mut slot) => {
+                // Arithmetic changes the payload, leaving the deadline intact.
+                self.accounting.replaced(&slot.get().value, &value);
+                slot.get_mut().value = value;
+            }
+        }
         self.accounting.observe_peak();
         Ok(result)
     }
 
     /// Append arbitrary bytes. A missing key takes ownership of the suffix.
     pub fn append(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
+        self.expire_if_needed(&key, self.operation_time());
+        self.append_live(key, suffix)
+    }
+
+    // The command layer supplies its length policy. strlen performs the
+    // only expiration check, so validation and growth see the same record.
+    pub(crate) fn append_if(
+        &mut self,
+        key: Vec<u8>,
+        suffix: Vec<u8>,
+        fits: impl FnOnce(usize, usize) -> bool,
+    ) -> Result<Option<usize>, StorageError> {
+        if !fits(self.strlen(&key), suffix.len()) {
+            return Ok(None);
+        }
+        self.append_live(key, suffix).map(Some)
+    }
+
+    fn append_live(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
         let len = match self.entries.entry(key) {
             slot @ MapEntry::Vacant(_) => {
                 let len = suffix.len();
@@ -96,7 +122,7 @@ impl Store {
     }
 
     /// Return the byte length, or zero for a missing key.
-    pub fn strlen(&self, key: &[u8]) -> usize {
+    pub fn strlen(&mut self, key: &[u8]) -> usize {
         match self.get(key) {
             Some(Value::String(bytes)) => bytes.len(),
             None => 0,

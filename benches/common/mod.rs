@@ -62,7 +62,7 @@ pub fn filled(n: usize, bytes: usize) -> Store {
     store
 }
 
-pub fn value<'a>(store: &'a Store, key: &[u8]) -> &'a Vec<u8> {
+pub fn value<'a>(store: &'a mut Store, key: &[u8]) -> &'a Vec<u8> {
     let Value::String(bytes) = store.get(key).expect("fixture key");
     bytes
 }

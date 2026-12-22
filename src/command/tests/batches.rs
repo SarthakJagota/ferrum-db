@@ -201,9 +201,9 @@ fn mget_accepts_exact_and_under_budget_and_rejects_one_byte_over() {
     assert_eq!(send(&mut store, &[b"MSET", b"k", b"a", b"e", b""]), ok());
     let before = store.stats();
     let keys: &[&[u8]] = &[b"k", b"x", b"e", b"k"];
-    assert_error(strings::mget(&store, keys, 28), LIMIT_ERROR);
+    assert_error(strings::mget(&mut store, keys, 28), LIMIT_ERROR);
     for limit in [29, 30] {
-        let reply = strings::mget(&store, keys, limit);
+        let reply = strings::mget(&mut store, keys, limit);
         let mut wire = Vec::new();
         encode(&reply, &mut wire).unwrap();
         assert_eq!(wire, b"*4\r\n$1\r\na\r\n$-1\r\n$0\r\n\r\n$1\r\na\r\n");

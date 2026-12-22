@@ -323,7 +323,7 @@ fn expected(step: &Step, model: &mut Model) -> Frame {
     reply
 }
 
-fn compare(store: &Store, model: &Model) -> TestCaseResult {
+fn compare(store: &mut Store, model: &Model) -> TestCaseResult {
     let slots = &model.slots;
     prop_assert_eq!(store.len(), slots.iter().flatten().count());
     let mut retained_values = 0;
@@ -392,8 +392,8 @@ proptest! {
                     if unchanged {
                         prop_assert_eq!(store.stats(), before);
                     }
-                    compare(&store, &model)?;
-                    compare(&sequential, &model)?;
+                    compare(&mut store, &model)?;
+                    compare(&mut sequential, &model)?;
                     index += 1;
                 }
             }
@@ -452,7 +452,7 @@ proptest! {
         let op = if subtract { Arithmetic::DecrBy(amount) } else { Arithmetic::IncrBy(amount) };
         let step = Step::Arithmetic(key, op);
         prop_assert_eq!(execute(request(&step), &mut store), expected(&step, &mut model));
-        compare(&store, &model)?;
+        compare(&mut store, &model)?;
     }
 
     #[test]

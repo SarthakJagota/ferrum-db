@@ -177,6 +177,7 @@ fn stats_separate_applied_key_mutations_storage_errors_and_rejections() {
         body(&mut store, &[b"INFO", b"STATS"]),
         "# Stats\r\nferrumdb_successful_mutations:4\r\nferrumdb_successful_writes:3\r\n\
         ferrumdb_successful_deletions:1\r\nferrumdb_failed_mutations:1\r\n\
-        ferrumdb_rejected_conditional_writes:1\r\n"
+        ferrumdb_rejected_conditional_writes:1\r\nexpired_keys:0\r\n\
+        ferrumdb_lazy_expirations:0\r\nferrumdb_volatile_keys:0\r\nferrumdb_persistent_keys:1\r\n"
     );
 }

@@ -176,14 +176,32 @@ fn render(
             "ferrumdb_rejected_conditional_writes:{}\r\n",
             storage.rejected_conditional_writes
         )?;
+        write!(out, "expired_keys:{}\r\n", storage.expired_keys)?;
+        write!(
+            out,
+            "ferrumdb_lazy_expirations:{}\r\n",
+            storage.lazy_expirations
+        )?;
+        write!(out, "ferrumdb_volatile_keys:{}\r\n", storage.volatile_keys)?;
+        write!(
+            out,
+            "ferrumdb_persistent_keys:{}\r\n",
+            storage.persistent_keys()
+        )?;
     }
     if sections.keyspace {
         heading(out, "Keyspace")?;
         if storage.key_count != 0 {
             write!(
                 out,
-                "db0:keys={},expires=0,avg_ttl=0\r\n",
-                storage.key_count
+                "db0:keys={},expires={}{}\r\n",
+                storage.key_count,
+                storage.volatile_keys,
+                if storage.volatile_keys == 0 {
+                    ",avg_ttl=0"
+                } else {
+                    ""
+                }
             )?;
         }
     }

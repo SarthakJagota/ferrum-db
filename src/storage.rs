@@ -48,6 +48,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 
+pub(crate) mod expiration;
+use expiration::{Clock, Removal};
+use std::num::NonZeroU64;
 mod stats;
 mod strings;
 use stats::Accounting;
@@ -64,6 +67,7 @@ pub enum Value {
 // Per-key metadata can live here independently of the value's type.
 struct Entry {
     value: Value,
+    expires_at: Option<NonZeroU64>,
 }
 
 /// An in-memory store with case-sensitive, byte-for-byte key equality.
@@ -71,6 +75,7 @@ struct Entry {
 pub struct Store {
     entries: HashMap<Vec<u8>, Entry>,
     accounting: Accounting,
+    clock: Clock,
 }
 
 // Commit a single pair through an already located slot. The caller records
@@ -82,13 +87,20 @@ fn write_entry(
 ) -> Option<Value> {
     match slot {
         MapEntry::Vacant(slot) => {
-            let stored = slot.insert_entry(Entry { value });
+            let stored = slot.insert_entry(Entry {
+                value,
+                expires_at: None,
+            });
             accounting.inserted(stored.key(), &stored.get().value);
             None
         }
         MapEntry::Occupied(mut slot) => {
             // Only the value changes. An equal incoming key may have more spare bytes.
-            let old = slot.insert(Entry { value });
+            let old = slot.insert(Entry {
+                value,
+                expires_at: None,
+            });
+            accounting.volatile -= usize::from(old.expires_at.is_some());
             accounting.replaced(&old.value, &slot.get().value);
             Some(old.value)
         }
@@ -103,6 +115,7 @@ impl Store {
 
     /// Insert a value, returning the previous value if the key was present.
     pub fn set(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
+        self.expire_if_needed(&key, self.operation_time());
         let old = write_entry(self.entries.entry(key), value, &mut self.accounting);
         self.accounting.observe_peak();
         old
@@ -110,6 +123,7 @@ impl Store {
 
     /// Insert only when absent. Returns true if the key was created.
     pub fn set_if_absent(&mut self, key: Vec<u8>, value: Value) -> bool {
+        self.expire_if_needed(&key, self.operation_time());
         let slot = self.entries.entry(key);
         if matches!(slot, MapEntry::Occupied(_)) {
             self.accounting.rejected();
@@ -122,10 +136,12 @@ impl Store {
 
     /// Replace only when present. Returns true even for an identical replacement.
     pub fn set_if_present(&mut self, key: Vec<u8>, value: Value) -> bool {
+        self.expire_if_needed(&key, self.operation_time());
         let Some(entry) = self.entries.get_mut(key.as_slice()) else {
             self.accounting.rejected();
             return false;
         };
+        self.accounting.volatile -= usize::from(entry.expires_at.take().is_some());
         self.accounting.replaced(&entry.value, &value);
         entry.value = value;
         self.accounting.observe_peak();
@@ -133,13 +149,23 @@ impl Store {
     }
 
     /// Borrow one result per requested key, preserving order, misses and duplicates.
-    pub fn mget(&self, keys: &[&[u8]]) -> Vec<Option<&Value>> {
-        keys.iter().map(|key| self.get(key)).collect()
+    pub fn mget(&mut self, keys: &[&[u8]]) -> Vec<Option<&Value>> {
+        // Finish all possible removals before lending any map references.
+        if let Some(now) = self.operation_time() {
+            for key in keys {
+                self.expire_if_needed(key, Some(now));
+            }
+        }
+        keys.iter()
+            .map(|key| self.entries.get(*key).map(|e| &e.value))
+            .collect()
     }
 
     /// Apply complete pairs in order under one exclusive borrow. Last write wins.
     pub fn mset(&mut self, pairs: Vec<(Vec<u8>, Value)>) {
+        let now = self.operation_time();
         for (key, value) in pairs {
+            self.expire_if_needed(&key, now);
             write_entry(self.entries.entry(key), value, &mut self.accounting);
         }
         self.accounting.observe_peak();
@@ -147,32 +173,53 @@ impl Store {
 
     /// Delete each present key once, even if it is requested repeatedly.
     pub fn delete_many(&mut self, keys: &[&[u8]]) -> usize {
-        keys.iter().filter(|key| self.delete(key).is_some()).count()
+        let now = self.operation_time();
+        keys.iter()
+            .filter(|key| self.delete_at(key, now).is_some())
+            .count()
     }
 
     /// Count present key occurrences, including duplicates.
-    pub fn exists(&self, keys: &[&[u8]]) -> usize {
-        keys.iter().filter(|key| self.contains_key(key)).count()
+    pub fn exists(&mut self, keys: &[&[u8]]) -> usize {
+        let now = self.operation_time();
+        keys.iter()
+            .filter(|key| self.get_at(key, now).is_some())
+            .count()
     }
 
     /// Borrow the stored value without allocating a key or copying the payload.
-    pub fn get(&self, key: &[u8]) -> Option<&Value> {
+    pub fn get(&mut self, key: &[u8]) -> Option<&Value> {
+        self.get_at(key, self.operation_time())
+    }
+
+    fn get_at(&mut self, key: &[u8], now: Option<u64>) -> Option<&Value> {
+        self.expire_if_needed(key, now);
         self.entries.get(key).map(|entry| &entry.value)
     }
 
     /// Remove a key and transfer its value to the caller.
     pub fn delete(&mut self, key: &[u8]) -> Option<Value> {
+        self.delete_at(key, self.operation_time())
+    }
+
+    fn delete_at(&mut self, key: &[u8], now: Option<u64>) -> Option<Value> {
         let (stored_key, entry) = self.entries.remove_entry(key)?;
-        self.accounting.deleted(&stored_key, &entry.value);
-        Some(entry.value)
+        let expired = now.is_some_and(|t| entry.due(t));
+        let cause = if expired {
+            Removal::Lazy
+        } else {
+            Removal::Explicit
+        };
+        self.accounting.removed(&stored_key, &entry, cause);
+        (!expired).then_some(entry.value)
     }
 
     /// Check whether this exact byte sequence is a key.
-    pub fn contains_key(&self, key: &[u8]) -> bool {
-        self.entries.contains_key(key)
+    pub fn contains_key(&mut self, key: &[u8]) -> bool {
+        self.get(key).is_some()
     }
 
-    /// Return the number of distinct keys.
+    /// Physical records, including expired keys not yet visited.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -207,6 +254,7 @@ mod tests {
         let Value::String(bytes) = &entry.value;
         assert_eq!(stored_key.as_ptr(), key_ptr);
         assert_eq!(bytes.as_ptr(), data_ptr);
-        assert!(std::ptr::eq(store.get(b"key").unwrap(), &entry.value));
+        let stored = std::ptr::from_ref(&entry.value);
+        assert!(std::ptr::eq(store.get(b"key").unwrap(), stored));
     }
 }

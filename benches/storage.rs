@@ -49,13 +49,13 @@ fn controls(c: &mut Criterion) {
 // Use the same driver, borrowed reads, owned inputs and timed drops in A/H.
 // Static dispatch keeps the adapter out of the dynamic dispatch path.
 trait Table {
-    fn lookup(&self, k: &[u8]) -> Option<&Vec<u8>>;
+    fn lookup(&mut self, k: &[u8]) -> Option<&Vec<u8>>;
     fn put(&mut self, k: Vec<u8>, bytes: Vec<u8>) -> Option<Vec<u8>>;
     fn remove_key(&mut self, k: &[u8]) -> Option<Vec<u8>>;
 }
 
 impl Table for Store {
-    fn lookup(&self, k: &[u8]) -> Option<&Vec<u8>> {
+    fn lookup(&mut self, k: &[u8]) -> Option<&Vec<u8>> {
         self.get(k).map(|Value::String(v)| v)
     }
 
@@ -71,7 +71,7 @@ impl Table for Store {
 type Raw = HashMap<Vec<u8>, Vec<u8>>;
 
 impl Table for Raw {
-    fn lookup(&self, k: &[u8]) -> Option<&Vec<u8>> {
+    fn lookup(&mut self, k: &[u8]) -> Option<&Vec<u8>> {
         self.get(k)
     }
 
@@ -126,7 +126,12 @@ fn comparison(g: &mut Group, table: &mut impl Table) {
     assert!(hits.iter().all(|k| table.lookup(k).is_some()));
     assert!(misses.iter().all(|k| table.lookup(k).is_none()));
     for (op, order) in [("get_hit", &hits), ("get_miss", &misses)] {
-        g.bench_function(BenchmarkId::new(op, N), reads(order, |k| table.lookup(k)));
+        g.bench_function(
+            BenchmarkId::new(op, N),
+            reads(order, |k| {
+                black_box(table.lookup(k));
+            }),
+        );
     }
     writes(g, table, N, SIZE, N);
     g.bench_function(BenchmarkId::new("delete_hit", N), |b| {
@@ -260,7 +265,9 @@ fn scaling(c: &mut Criterion) {
             for (op, order) in [("get_hit", hit), ("get_miss", miss)] {
                 g.bench_function(
                     BenchmarkId::new(format!("{op}_{suffix}"), n),
-                    reads(order, |k| store.get(k)),
+                    reads(order, |k| {
+                        black_box(store.get(k));
+                    }),
                 );
             }
             g.bench_function(
@@ -309,16 +316,18 @@ fn payloads(c: &mut Criterion) {
         let n = 1024.min(16 * 1024 * 1024 / bytes);
         let mut store = filled(n, bytes);
         let order = keys(0, n);
-        assert!(order.iter().all(|k| value(&store, k).len() == bytes));
+        assert!(order.iter().all(|k| value(&mut store, k).len() == bytes));
         g.throughput(Throughput::Bytes(bytes as u64));
         g.bench_function(
             BenchmarkId::new("get_copy", bytes),
-            reads(&order, |k| value(&store, k).clone()),
+            reads(&order, |k| value(&mut store, k).clone()),
         );
         g.throughput(Throughput::Elements(1));
         g.bench_function(
             BenchmarkId::new("get_borrowed", bytes),
-            reads(&order, |k| store.get(k)),
+            reads(&order, |k| {
+                black_box(store.get(k));
+            }),
         );
         writes(&mut g, &mut store, n, bytes, bytes);
         assert_eq!(store.len(), n);
@@ -353,13 +362,13 @@ fn append_case(g: &mut Group, op: &str, n: usize, prefix: usize, bytes: usize) {
         0
     } else {
         store.set(k.to_vec(), initial()).unwrap();
-        let capacity = value(&store, k).capacity();
+        let capacity = value(&mut store, k).capacity();
         assert_eq!(capacity >= prefix + bytes, spare);
         capacity
     };
     let base = if missing { 0 } else { prefix };
     assert_eq!(store.append(k.to_vec(), suffix.clone()), Ok(base + bytes));
-    let v = value(&store, k);
+    let v = value(&mut store, k);
     let after = v.capacity();
     assert_eq!(&v[..base], vec![0xab; base]);
     assert_eq!(&v[base..], suffix);
@@ -431,15 +440,21 @@ fn multi(c: &mut Criterion) {
             let id = |op: &str| BenchmarkId::new(format!("{op}_{pattern}"), size);
             for batch in &batches {
                 assert_eq!(store.exists(batch), expected);
+                let singles: Vec<_> = batch
+                    .iter()
+                    .map(|k| store.get(k).map(|Value::String(v)| v.clone()))
+                    .collect();
                 let values = store.mget(batch);
                 assert_eq!(values.len(), size);
-                for (k, v) in batch.iter().zip(values) {
-                    assert_eq!(v, store.get(k));
+                for (single, v) in singles.iter().zip(values) {
+                    assert_eq!(v.map(|Value::String(bytes)| bytes), single.as_ref());
                 }
             }
             g.bench_function(id("mget"), |b| {
                 let mut cycle = batches.iter().cycle();
-                b.iter(|| store.mget(black_box(cycle.next().unwrap())));
+                b.iter(|| {
+                    black_box(store.mget(black_box(cycle.next().unwrap())));
+                });
             });
             g.bench_function(id("exists"), |b| {
                 let mut cycle = batches.iter().cycle();
@@ -460,7 +475,7 @@ fn multi(c: &mut Criterion) {
                 }
             };
             store.mset(pairs(batches[0]));
-            assert_eq!(value(&store, batches[0][size - 1])[0], (size - 1) as u8);
+            assert_eq!(value(&mut store, batches[0][size - 1])[0], (size - 1) as u8);
             uninsert(&mut store, batches[0]);
             g.bench_function(id("mset"), |b| {
                 blocks(b, width, |count| {
@@ -556,7 +571,7 @@ fn integers(c: &mut Criterion) {
             };
             assert_eq!(apply(&mut store, k.to_vec()), expected);
             let text = expected.map_or_else(|_| initial.to_owned(), |v| v.to_string());
-            assert_eq!(value(&store, k), text.as_bytes());
+            assert_eq!(value(&mut store, k), text.as_bytes());
             reset(&mut store, k);
             g.bench_function(BenchmarkId::new(op, case), |b| {
                 blocks(b, BLOCK, |count| {
@@ -572,7 +587,7 @@ fn integers(c: &mut Criterion) {
                         let _ = black_box(apply(&mut store, k));
                     }
                     let elapsed = start.elapsed();
-                    assert_eq!(value(&store, &order[count - 1]), text.as_bytes());
+                    assert_eq!(value(&mut store, &order[count - 1]), text.as_bytes());
                     elapsed
                 });
             });
@@ -614,7 +629,7 @@ fn mixed(c: &mut Criterion) {
         execute(&mut store, &mut prepare());
         assert_eq!(store.stats().successful_writes as usize, N + writes);
         for &(k, read) in &trace {
-            assert_eq!(value(&store, k)[0], if read { 0xab } else { 0xcd });
+            assert_eq!(value(&mut store, k)[0], if read { 0xab } else { 0xcd });
         }
         g.bench_function(BenchmarkId::new("read_pct", percent), |b| {
             b.iter_batched_ref(

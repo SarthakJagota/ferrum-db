@@ -13,6 +13,8 @@ use crate::runtime::Runtime;
 use crate::storage::Store;
 
 mod dedicated;
+#[cfg(test)]
+mod expiration;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
 mod workers;
@@ -193,10 +195,14 @@ enum Database {
 
 impl Database {
     fn start(engine: Engine, handle: ShutdownHandle) -> io::Result<Self> {
+        Self::with_state(engine, ServerState::new(handle))
+    }
+
+    fn with_state(engine: Engine, state: ServerState) -> io::Result<Self> {
         Ok(match engine {
-            Engine::Mutex => Self::Mutex(Arc::new(Mutex::new(ServerState::new(handle)))),
+            Engine::Mutex => Self::Mutex(Arc::new(Mutex::new(state))),
             Engine::Dedicated { queue_capacity } => {
-                Self::Dedicated(dedicated::Owner::start(queue_capacity, handle)?)
+                Self::Dedicated(dedicated::Owner::start(queue_capacity, state)?)
             }
         })
     }

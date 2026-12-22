@@ -4,7 +4,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
-// The only full-map scan. Read the stored allocations directly, without any
+// Test-only full-map scan. Read the stored allocations directly, without any
 // production measurement or delta helpers.
 fn check_scan(store: &Store) -> StorageStats {
     let s = store.stats();
@@ -300,11 +300,10 @@ impl Model {
                 let before = store.stats();
                 assert_eq!(store.exists(&KEYS), self.data.iter().flatten().count());
                 for (i, value) in store.mget(&KEYS).into_iter().enumerate() {
-                    assert_eq!(value, store.get(KEYS[i]));
-                    assert_eq!(
-                        store.strlen(KEYS[i]),
-                        self.data[i].as_ref().map_or(0, Vec::len)
-                    );
+                    assert_eq!(value.map(|Value::String(v)| v), self.data[i].as_ref());
+                }
+                for (i, key) in KEYS.iter().enumerate() {
+                    assert_eq!(store.strlen(key), self.data[i].as_ref().map_or(0, Vec::len));
                 }
                 assert_eq!(before, store.stats());
             }
@@ -333,7 +332,7 @@ impl Model {
         }
     }
 
-    fn compare(&mut self, store: &Store) {
+    fn compare(&mut self, store: &mut Store) {
         let s = check_scan(store);
         let mut logical = 0;
         for (key, value) in KEYS.iter().zip(&self.data) {
@@ -369,7 +368,7 @@ proptest! {
         let mut model = Model::default();
         for step in steps {
             model.apply(&mut store, step);
-            model.compare(&store);
+            model.compare(&mut store);
         }
     }
 

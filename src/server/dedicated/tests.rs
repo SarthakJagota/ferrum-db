@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::{self, Engine, Worker};
+use crate::server::{self, Engine, ShutdownHandle, Worker};
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 
@@ -39,7 +39,7 @@ fn call(session: &mut Session) -> io::Result<Frame> {
 #[test]
 fn abandoned_and_full_reply_slots_do_not_block_or_replay() {
     bounded(|| {
-        let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
         let mut live = owner.session().unwrap();
         let (abandoned, gone) = mpsc::sync_channel(1);
         drop(gone);
@@ -75,7 +75,7 @@ fn capacity_one_applies_backpressure_then_drains_on_last_sender_drop() {
         };
         let blocked = thread::spawn(move || tx.send(pending).unwrap());
         // Starting the consumer releases the producer without polling.
-        let consumer = thread::spawn(move || run(rx, ShutdownHandle::new(1)));
+        let consumer = thread::spawn(move || run(rx, ServerState::new(ShutdownHandle::new(1))));
         assert_eq!(a.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(1));
         assert_eq!(b.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(2));
         blocked.join().unwrap();
@@ -131,7 +131,7 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
 
-        let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+        let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
         let mut session = owner.session().unwrap();
         // Interpose a gate between submission and execution to avoid a TCP race.
         let (gate, pending) = mpsc::sync_channel(1);
@@ -163,7 +163,7 @@ fn disconnected_peer_after_submission_leaves_exactly_one_increment() {
 fn repeated_finite_servers_join_and_start_with_fresh_state() {
     bounded(|| {
         for _ in 0..20 {
-            let owner = Owner::start(1, ShutdownHandle::new(128)).unwrap();
+            let owner = Owner::start(1, ServerState::new(ShutdownHandle::new(128))).unwrap();
             let mut session = owner.session().unwrap();
             assert_eq!(call(&mut session).unwrap(), Frame::Integer(1));
             owner.shutdown().unwrap();
@@ -196,7 +196,7 @@ fn shutdown_behind_a_full_inbox_drains_admitted_work_and_ignores_abandoned_reply
         let thread = thread::spawn(move || {
             let _lifetime = lifetime;
             gate.recv_timeout(LIMIT).unwrap();
-            run(inbox, control);
+            run(inbox, ServerState::new(control));
         });
         let owner = Owner {
             sender,

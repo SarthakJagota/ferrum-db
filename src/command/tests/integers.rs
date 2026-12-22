@@ -243,11 +243,11 @@ fn each_update_accounts_once_for_replaced_bytes_and_peak() {
             &[b"INCRBY", b"k", amount.as_bytes()],
             reply.as_bytes(),
         );
+        let stats = store.stats();
         let Some(Value::String(bytes)) = store.get(b"k") else {
             panic!("missing counter")
         };
         assert_eq!(bytes, result.as_bytes());
-        let stats = store.stats();
         assert_eq!(stats.key_count, 1);
         assert_eq!(stats.key_bytes, 1);
         assert_eq!(stats.value_bytes, result.len());

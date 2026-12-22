@@ -80,17 +80,16 @@ pub(super) fn append(store: &mut Store, mut args: IntoIter<Frame>, limit: usize)
         return wrong_arity("append");
     };
 
-    // Keep the exclusive borrow across both lookups. A rejected write never
-    // opens a map entry, grows a buffer or touches mutation counters.
-    if !append_fits(store.strlen(&key), suffix.len(), limit) {
-        return string_limit_error();
+    match store.append_if(key, suffix, |current, added| {
+        append_fits(current, added, limit)
+    }) {
+        Ok(Some(len)) => length_reply(len),
+        Ok(None) => string_limit_error(),
+        Err(error) => storage_error(error),
     }
-    store
-        .append(key, suffix)
-        .map_or_else(storage_error, length_reply)
 }
 
-pub(super) fn strlen(store: &Store, args: &[Frame]) -> Frame {
+pub(super) fn strlen(store: &mut Store, args: &[Frame]) -> Frame {
     let [Frame::BulkString(key)] = args else {
         return wrong_arity("strlen");
     };
@@ -104,14 +103,14 @@ fn bulk_reply(value: Option<&Value>) -> Frame {
     }
 }
 
-pub(super) fn get(store: &Store, args: &[Frame]) -> Frame {
+pub(super) fn get(store: &mut Store, args: &[Frame]) -> Frame {
     let [Frame::BulkString(key)] = args else {
         return wrong_arity("get");
     };
     bulk_reply(store.get(key))
 }
 
-pub(super) fn mget(store: &Store, keys: &[&[u8]], limit: usize) -> Frame {
+pub(super) fn mget(store: &mut Store, keys: &[&[u8]], limit: usize) -> Frame {
     let values = store.mget(keys);
     let lengths = values
         .iter()

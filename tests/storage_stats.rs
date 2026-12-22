@@ -186,11 +186,11 @@ fn decimal_width_and_sign_changes_track_actual_encoded_buffers() {
             n => store.incr_by(k, n),
         };
         assert_eq!(result, Ok(expected.parse().unwrap()));
+        let s = store.stats();
         let Some(Value::String(bytes)) = store.get(b"n") else {
             panic!("missing counter")
         };
         assert_eq!(bytes, expected.as_bytes());
-        let s = store.stats();
         assert_eq!(s.key_capacity_bytes, capacity);
         assert_eq!(s.value_capacity_bytes, bytes.capacity());
         assert_eq!(s.value_bytes, expected.len());
@@ -239,10 +239,10 @@ fn append_counts_empty_writes_spare_space_and_real_growth() {
     assert_eq!(store.append(vec![255], vec![]), Ok(4));
     let len = capacity + 4;
     assert_eq!(store.append(vec![255], vec![7; capacity]), Ok(len));
+    let s = store.stats();
     let Some(Value::String(bytes)) = store.get(&[255]) else {
         panic!("missing payload")
     };
-    let s = store.stats();
     assert_eq!(s.value_capacity_bytes, bytes.capacity());
     assert!(s.value_capacity_bytes > capacity);
     assert_eq!(s.key_capacity_bytes, key_capacity);
@@ -257,7 +257,7 @@ fn reads_and_empty_deletes_leave_all_counters_unchanged() {
     store.set(b"k".to_vec(), string(b"abc"));
     let before = store.stats();
     assert_eq!(store.get(b"k"), Some(&string(b"abc")));
-    assert_eq!(store.mget(&[b"k", b"x"]), [store.get(b"k"), None]);
+    assert_eq!(store.mget(&[b"k", b"x"]), [Some(&string(b"abc")), None]);
     assert_eq!(store.exists(&[b"k", b"k"]), 2);
     assert!(store.contains_key(b"k"));
     assert_eq!(store.strlen(b"k"), 3);

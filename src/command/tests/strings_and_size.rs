@@ -140,12 +140,12 @@ fn append_moves_new_buffers_and_accounts_for_spare_space_and_growth() {
         send(&mut store, &[b"APPEND", b"key", &extra]),
         Frame::Integer((value_cap + 4) as i64)
     );
+    let stats = store.stats();
     let Some(Value::String(bytes)) = store.get(b"key") else {
         panic!("missing value")
     };
     assert_eq!(&bytes[..4], b"abcd");
     assert_eq!(&bytes[4..], extra);
-    let stats = store.stats();
     assert_eq!(stats.key_capacity_bytes, key_cap);
     assert_eq!(stats.value_capacity_bytes, bytes.capacity());
     assert!(stats.value_capacity_bytes > value_cap);

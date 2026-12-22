@@ -1,5 +1,5 @@
 //! One bounded inbox per database, one reusable reply slot per worker.
-use super::{Frame, ServerState, ShutdownHandle};
+use super::{Frame, ServerState};
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
@@ -26,8 +26,7 @@ fn stopped() -> io::Error {
     io::Error::other("database owner stopped; restart required")
 }
 
-fn run(inbox: Receiver<Message>, lifecycle: ShutdownHandle) {
-    let mut state = ServerState::new(lifecycle);
+fn run(inbox: Receiver<Message>, mut state: ServerState) {
     for message in inbox {
         match message {
             Message::ProtocolError => state.runtime.protocol_error(),
@@ -63,7 +62,7 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn start(capacity: usize, lifecycle: ShutdownHandle) -> io::Result<Self> {
+    pub(super) fn start(capacity: usize, state: ServerState) -> io::Result<Self> {
         let (sender, inbox) = mpsc::sync_channel(capacity);
         let lifetime = Arc::new(());
         let alive = Arc::downgrade(&lifetime);
@@ -71,7 +70,7 @@ impl Owner {
             .name("ferrumdb-owner".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                run(inbox, lifecycle);
+                run(inbox, state);
             })
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start database owner: {e}")))?;
         Ok(Self {

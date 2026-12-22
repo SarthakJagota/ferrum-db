@@ -30,7 +30,7 @@ fn borrowed_lookup_survives_the_lookup_buffer() {
         store.get(&buffer[1..4])
     };
     assert_eq!(result, Some(&string(b"payload")));
-    assert_eq!(store.get(b"key"), result);
+    assert_eq!(store.get(b"key"), Some(&string(b"payload")));
     assert!(store.contains_key(b"key"));
     assert_eq!(store.len(), 1);
 }
