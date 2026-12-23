@@ -85,7 +85,7 @@ def show_info(client, reader, label, *sections):
     body = read_reply(reader)
     if not isinstance(body, bytes):
         raise ValueError(f"{label} expected an INFO bulk string")
-    supported = (b"Server", b"Memory", b"Stats", b"Keyspace")
+    supported = (b"Server", b"Memory", b"Stats", b"Keyspace", b"Persistence")
     names = {name.upper() for name in sections}
     all_sections = not names or bool(names & {b"ALL", b"DEFAULT", b"EVERYTHING"})
     expected = [name for name in supported if all_sections or name.upper() in names]
