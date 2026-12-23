@@ -80,7 +80,7 @@ fn capacity_one_applies_backpressure_then_drains_on_last_sender_drop() {
         assert_eq!(a.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(1));
         assert_eq!(b.recv_timeout(LIMIT).unwrap().frame, Frame::Integer(2));
         blocked.join().unwrap();
-        consumer.join().unwrap();
+        consumer.join().unwrap().unwrap();
     });
 }
 
@@ -207,7 +207,7 @@ fn shutdown_behind_a_full_inbox_drains_admitted_work_and_ignores_abandoned_reply
             clock.store(1, std::sync::atomic::Ordering::Relaxed);
             let schedule = Schedule::new(Duration::from_millis(1), 1);
             gate.recv_timeout(LIMIT).unwrap();
-            run(inbox, state, schedule);
+            run(inbox, state, schedule)
         });
         let owner = Owner {
             sender,

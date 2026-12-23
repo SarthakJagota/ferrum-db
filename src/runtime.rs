@@ -1,6 +1,7 @@
 //! One server's lifetime and events. Storage owns its own mutation counters.
 
 use crate::lifecycle::ShutdownHandle;
+use crate::persistence::PersistenceStats;
 use std::time::Instant;
 
 pub(crate) struct Runtime {
@@ -10,6 +11,7 @@ pub(crate) struct Runtime {
     pub(crate) succeeded: u64,
     pub(crate) command_errors: u64,
     pub(crate) protocol_errors: u64,
+    pub(crate) persistence: PersistenceStats,
 }
 
 impl Runtime {
@@ -21,6 +23,7 @@ impl Runtime {
             succeeded: 0,
             command_errors: 0,
             protocol_errors: 0,
+            persistence: PersistenceStats::default(),
         }
     }
 

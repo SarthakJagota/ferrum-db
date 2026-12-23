@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::stats::Bytes;
-use super::{MapEntry, Store, Value, write_entry};
+use super::{MapEntry, Store, Value, record_put, write_entry};
 
 /// A rejected storage operation leaves the logical contents unchanged.
 #[derive(Debug, PartialEq, Eq)]
@@ -66,16 +66,18 @@ impl Store {
             .and_then(|n| calculate(n).ok_or(StorageError::IntegerOverflow))
             .inspect_err(|_| self.accounting.failed())?;
         let value = Value::String(result.to_string().into_bytes());
-        match slot {
-            slot @ MapEntry::Vacant(_) => {
-                write_entry(slot, value, None, &mut self.accounting, &mut self.deadlines);
-            }
-            MapEntry::Occupied(mut slot) => {
-                // Arithmetic changes the payload, leaving the deadline intact.
-                self.accounting.replaced(&slot.get().value, &value);
-                slot.get_mut().value = value;
-            }
-        }
+        let deadline = match &slot {
+            MapEntry::Vacant(_) => None,
+            MapEntry::Occupied(entry) => entry.get().expires_at,
+        };
+        write_entry(
+            slot,
+            value,
+            deadline,
+            &mut self.accounting,
+            &mut self.deadlines,
+            &mut self.effects,
+        );
         self.accounting.observe_peak();
         Ok(result)
     }
@@ -110,6 +112,7 @@ impl Store {
                     None,
                     &mut self.accounting,
                     &mut self.deadlines,
+                    &mut self.effects,
                 );
                 len
             }
@@ -120,6 +123,7 @@ impl Store {
                 let before = Bytes::of(bytes);
                 bytes.extend_from_slice(&suffix);
                 self.accounting.changed(before, Bytes::of(bytes));
+                record_put(&mut self.effects, slot.key(), slot.get());
                 len
             }
         };

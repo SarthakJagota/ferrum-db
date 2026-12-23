@@ -153,6 +153,15 @@ impl Value {
 }
 
 impl Accounting {
+    pub(super) fn reset_recovery_events(&mut self) {
+        *self = Self {
+            keys: std::mem::take(&mut self.keys),
+            values: std::mem::take(&mut self.values),
+            ..Self::default()
+        };
+        self.observe_peak();
+    }
+
     pub(super) fn inserted(&mut self, key: &Vec<u8>, value: &Value) {
         self.keys.add(Bytes::of(key));
         self.changed(Bytes::default(), value.usage());

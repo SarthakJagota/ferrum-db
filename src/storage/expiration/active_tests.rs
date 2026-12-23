@@ -4,6 +4,41 @@ use crate::command::execute;
 use crate::protocol::Frame;
 use std::sync::atomic::Ordering::Relaxed;
 
+#[test]
+fn replay_filters_final_deadlines_once_and_fails_safely_without_a_clock() {
+    let mut store = Store::new();
+    let now = store.manual_clock(u64::MAX, 1);
+    store
+        .replay_effects(vec![
+            Effect::Put(b"keep", b"v", NonZeroU64::new(5)),
+            Effect::Deadline(b"keep", None),
+            Effect::Put(b"due", b"v", NonZeroU64::new(9)),
+            Effect::Put(b"future", b"v", NonZeroU64::new(11)),
+        ])
+        .unwrap();
+    assert_eq!(store.stats().expiration_index_entries, 2);
+    assert_eq!(store.finish_recovery(), Err(TimeError::Overflow));
+    assert_eq!(store.len(), 3);
+    now.store(10, Relaxed);
+    store.finish_recovery().unwrap();
+    assert_eq!(now.load(Relaxed), 11);
+    let stats = store.stats();
+    assert_eq!(stats.key_count, 2);
+    assert_eq!(stats.volatile_keys, 1);
+    assert_eq!(stats.expiration_index_key_capacity_bytes, 6);
+    assert_eq!(stats.dataset_bytes(), 12);
+    assert_eq!(stats.peak_dataset_bytes, 12);
+    assert_eq!(
+        (
+            stats.expired_keys,
+            stats.active_expirations,
+            stats.successful_writes
+        ),
+        (0, 0, 0)
+    );
+    assert!(store.entries.contains_key(b"keep".as_slice()));
+}
+
 fn send(store: &mut Store, parts: &[&[u8]]) -> Frame {
     execute(
         Frame::Array(

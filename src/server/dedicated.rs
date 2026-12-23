@@ -26,7 +26,11 @@ fn stopped() -> io::Error {
     io::Error::other("database owner stopped; restart required")
 }
 
-fn run(inbox: Receiver<Message>, mut state: ServerState, mut schedule: Option<Schedule>) {
+fn run(
+    inbox: Receiver<Message>,
+    mut state: ServerState,
+    mut schedule: Option<Schedule>,
+) -> io::Result<()> {
     loop {
         let message = if let Some(schedule) = &schedule
             && !state.runtime.lifecycle.draining()
@@ -76,12 +80,13 @@ fn run(inbox: Receiver<Message>, mut state: ServerState, mut schedule: Option<Sc
             schedule.restart();
         }
     }
+    state.finish()
 }
 
 pub(super) struct Owner {
     sender: SyncSender<Message>,
     alive: Weak<()>,
-    thread: JoinHandle<()>,
+    thread: JoinHandle<io::Result<()>>,
 }
 
 impl Owner {
@@ -97,7 +102,7 @@ impl Owner {
             .name("ferrumdb-owner".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                run(inbox, state, schedule);
+                run(inbox, state, schedule)
             })
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start database owner: {e}")))?;
         Ok(Self {
@@ -129,7 +134,7 @@ impl Owner {
         let sent = self.sender.send(Message::Shutdown);
         self.thread
             .join()
-            .map_err(|_| io::Error::other("database owner panicked; restart required"))?;
+            .map_err(|_| io::Error::other("database owner panicked; restart required"))??;
         sent.map_err(|_| stopped())
     }
 }

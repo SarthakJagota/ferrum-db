@@ -15,6 +15,7 @@ struct Sections {
     memory: bool,
     stats: bool,
     keyspace: bool,
+    persistence: bool,
 }
 
 impl Sections {
@@ -24,6 +25,7 @@ impl Sections {
         memory: true,
         stats: true,
         keyspace: true,
+        persistence: true,
     };
 
     fn select(args: &[Frame]) -> Self {
@@ -51,6 +53,8 @@ impl Sections {
                 selected.stats = true;
             } else if name.eq_ignore_ascii_case(b"KEYSPACE") {
                 selected.keyspace = true;
+            } else if name.eq_ignore_ascii_case(b"PERSISTENCE") {
+                selected.persistence = true;
             }
         }
         selected
@@ -220,6 +224,36 @@ fn render(
                     ""
                 }
             )?;
+        }
+    }
+    if sections.persistence {
+        let stats = runtime.map(|live| live.persistence).unwrap_or_default();
+        heading(out, "Persistence")?;
+        write!(
+            out,
+            "aof_enabled:{}\r\naof_current_size:{}\r\naof_last_write_status:{}\r\n",
+            u8::from(stats.policy.is_some()),
+            stats.size,
+            if stats.failed {
+                "err"
+            } else if stats.policy.is_some() {
+                "ok"
+            } else {
+                "n/a"
+            }
+        )?;
+        write!(
+            out,
+            "ferrumdb_aof_fsync_policy:{}\r\n",
+            stats.policy.map_or("disabled", |policy| policy.name())
+        )?;
+        for (name, count) in [
+            ("records_written", stats.records_written),
+            ("write_errors", stats.write_errors),
+            ("sync_errors", stats.sync_errors),
+            ("replayed_records", stats.replayed_records),
+        ] {
+            write!(out, "ferrumdb_aof_{name}:{count}\r\n")?;
         }
     }
     Ok(())

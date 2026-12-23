@@ -1,3 +1,4 @@
+use ferrumdb::persistence::{AofConfig, FsyncPolicy};
 use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
 use std::collections::HashSet;
 use std::env;
@@ -15,6 +16,9 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --shutdown-grace SECONDS Positive drain window before socket closure (default 5)
   --expiry-interval-ms MS Active expiration interval (default 100, 0 disables)
   --expiry-batch-size COUNT Maximum removals per cycle, 1..=65536 (default 128)
+  --appendonly yes|no     Enable append-only persistence (default no)
+  --aof-file PATH         Journal path (default ferrumdb.aof in working directory)
+  --appendfsync always|no Sync each journal record or only at shutdown (default always)
   --interactive           Read shutdown or quit from local stdin
   --version               Print the version and exit
   --help                  Print this help and exit";
@@ -23,7 +27,7 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
 enum Action {
     Version,
     Help,
-    Serve(ServerConfig, bool),
+    Serve(ServerConfig, bool, Option<AofConfig>),
 }
 
 fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, String> {
@@ -32,6 +36,9 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
     let mut capacity = None;
     let mut interactive = false;
     let mut seen = HashSet::new();
+    let mut appendonly = false;
+    let mut aof_path = None;
+    let mut fsync = None;
     while let Some(flag) = args.next() {
         let flag = flag.into_string().map_err(|_| "invalid option encoding")?;
         if !seen.insert(flag.clone()) {
@@ -52,6 +59,14 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                 interactive = true;
                 continue;
             }
+            "--aof-file" => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+                    .ok_or("missing or invalid AOF path")?;
+                aof_path = Some(path.into());
+                continue;
+            }
             "--port"
             | "--engine"
             | "--queue-capacity"
@@ -60,7 +75,9 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             | "--write-timeout"
             | "--shutdown-grace"
             | "--expiry-interval-ms"
-            | "--expiry-batch-size" => {}
+            | "--expiry-batch-size"
+            | "--appendonly"
+            | "--appendfsync" => {}
             _ => return Err(format!("unknown option {flag}")),
         }
         let value = args
@@ -74,6 +91,20 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                 .map_err(|_| format!("{flag} requires whole nonnegative seconds"))
         };
         match flag.as_str() {
+            "--appendonly" => {
+                appendonly = match value.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err("--appendonly requires yes or no".into()),
+                }
+            }
+            "--appendfsync" => {
+                fsync = Some(match value.as_str() {
+                    "always" => FsyncPolicy::Always,
+                    "no" => FsyncPolicy::No,
+                    _ => return Err("--appendfsync requires always or no".into()),
+                })
+            }
             "--port" => config
                 .address
                 .set_port(value.parse().map_err(|_| "port must be 0..=65535")?),
@@ -125,7 +156,14 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
         return Err("--queue-capacity requires --engine dedicated".into());
     }
     config.validate().map_err(|e| e.to_string())?;
-    Ok(Action::Serve(config, interactive))
+    if !appendonly && (aof_path.is_some() || fsync.is_some()) {
+        return Err("--aof-file and --appendfsync require --appendonly yes".into());
+    }
+    let aof = appendonly.then(|| AofConfig {
+        path: aof_path.unwrap_or_else(|| "ferrumdb.aof".into()),
+        policy: fsync.unwrap_or_default(),
+    });
+    Ok(Action::Serve(config, interactive, aof))
 }
 
 fn terminal(handle: ShutdownHandle) {
@@ -140,8 +178,11 @@ fn terminal(handle: ShutdownHandle) {
     handle.shutdown();
 }
 
-fn run(config: ServerConfig, interactive: bool) -> io::Result<()> {
-    let server = Server::bind(config)?;
+fn run(config: ServerConfig, interactive: bool, aof: Option<AofConfig>) -> io::Result<()> {
+    let server = match aof {
+        Some(aof) => Server::bind_with_aof(config, aof)?,
+        None => Server::bind(config)?,
+    };
     println!("Listening on {}", server.local_addr()?);
     if interactive {
         let handle = server.shutdown_handle();
@@ -194,8 +235,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     println!("FerrumDB v{}", env!("CARGO_PKG_VERSION"));
-    if let Action::Serve(config, interactive) = action
-        && let Err(error) = run(config, interactive)
+    if let Action::Serve(config, interactive, aof) = action
+        && let Err(error) = run(config, interactive, aof)
     {
         eprintln!("Server error: {error}");
         return ExitCode::FAILURE;
@@ -212,7 +253,7 @@ mod tests {
 
     fn options(s: &str) -> Result<Option<(u16, Engine)>, String> {
         match action(s)? {
-            Action::Serve(config, _) => Ok(Some((config.address.port(), config.engine))),
+            Action::Serve(config, _, _) => Ok(Some((config.address.port(), config.engine))),
             _ => Ok(None),
         }
     }
@@ -221,7 +262,7 @@ mod tests {
     fn lifecycle_options_and_help() {
         assert_eq!(action("--help"), Ok(Action::Help));
         assert_eq!(action("--version"), Ok(Action::Version));
-        let Ok(Action::Serve(c, true)) = action(
+        let Ok(Action::Serve(c, true, _)) = action(
             "--max-clients 3 --write-timeout 2 --idle-timeout 0 --interactive --shutdown-grace 1",
         ) else {
             panic!()
@@ -275,12 +316,12 @@ mod tests {
 
     #[test]
     fn expiry_options_validate_and_zero_interval_disables_maintenance() {
-        let Action::Serve(defaults, _) = action("").unwrap() else {
+        let Action::Serve(defaults, _, _) = action("").unwrap() else {
             panic!("expected server")
         };
         assert_eq!(defaults.expiry_interval, Duration::from_millis(100));
         assert_eq!(defaults.expiry_batch_size, 128);
-        let Action::Serve(config, _) =
+        let Action::Serve(config, _, _) =
             action("--expiry-batch-size 2 --expiry-interval-ms 0").unwrap()
         else {
             panic!("expected server")
@@ -296,6 +337,35 @@ mod tests {
             "--expiry-batch-size 65537",
             "--expiry-batch-size xyz",
             "--expiry-batch-size 4 --expiry-batch-size 2",
+        ] {
+            assert!(action(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn aof_options_are_opt_in_and_validate_policy_and_path() {
+        assert!(matches!(action("").unwrap(), Action::Serve(_, _, None)));
+        let Action::Serve(_, _, Some(defaults)) = action("--appendonly yes").unwrap() else {
+            panic!("expected AOF configuration");
+        };
+        assert_eq!(defaults.path, std::path::Path::new("ferrumdb.aof"));
+        assert_eq!(defaults.policy, FsyncPolicy::Always);
+        let Action::Serve(_, _, Some(options)) =
+            action("--appendfsync no --aof-file data.aof --appendonly yes").unwrap()
+        else {
+            panic!("expected AOF configuration")
+        };
+        assert_eq!(options.path, std::path::Path::new("data.aof"));
+        assert_eq!(options.policy, FsyncPolicy::No);
+        for bad in [
+            "--appendonly true",
+            "--aof-file sample.aof",
+            "--appendfsync no",
+            "--appendonly no --aof-file sample.aof",
+            "--appendonly yes --aof-file",
+            "--appendonly yes --aof-file --interactive",
+            "--appendonly yes --appendfsync everysec",
+            "--appendonly yes --appendonly no",
         ] {
             assert!(action(bad).is_err(), "{bad}");
         }

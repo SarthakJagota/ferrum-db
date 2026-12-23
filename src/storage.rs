@@ -45,6 +45,7 @@
 //! }
 //! ```
 
+use crate::persistence::codec::{Batch, Effect};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 
@@ -79,6 +80,7 @@ pub struct Store {
     deadlines: DeadlineIndex,
     accounting: Accounting,
     clock: Clock,
+    effects: Option<Batch>,
 }
 
 // Commit a single pair through an already located slot. The caller records
@@ -89,12 +91,14 @@ fn write_entry(
     expires_at: Option<NonZeroU64>,
     accounting: &mut Accounting,
     deadlines: &mut DeadlineIndex,
+    effects: &mut Option<Batch>,
 ) -> Option<Value> {
     match slot {
         MapEntry::Vacant(slot) => {
             let stored = slot.insert_entry(Entry { value, expires_at });
             deadlines.replace(stored.key(), None, expires_at);
             accounting.inserted(stored.key(), &stored.get().value);
+            record_put(effects, stored.key(), stored.get());
             None
         }
         MapEntry::Occupied(mut slot) => {
@@ -102,8 +106,16 @@ fn write_entry(
             let old = slot.insert(Entry { value, expires_at });
             deadlines.replace(slot.key(), old.expires_at, expires_at);
             accounting.replaced(&old.value, &slot.get().value);
+            record_put(effects, slot.key(), slot.get());
             Some(old.value)
         }
+    }
+}
+
+fn record_put(effects: &mut Option<Batch>, key: &[u8], entry: &Entry) {
+    if let Some(batch) = effects {
+        let Value::String(value) = &entry.value;
+        batch.push(Effect::Put(key, value, entry.expires_at));
     }
 }
 
@@ -122,6 +134,7 @@ impl Store {
             None,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.effects,
         );
         self.accounting.observe_peak();
         old
@@ -135,7 +148,14 @@ impl Store {
             self.accounting.rejected();
             return false;
         }
-        write_entry(slot, value, None, &mut self.accounting, &mut self.deadlines);
+        write_entry(
+            slot,
+            value,
+            None,
+            &mut self.accounting,
+            &mut self.deadlines,
+            &mut self.effects,
+        );
         self.accounting.observe_peak();
         true
     }
@@ -150,6 +170,7 @@ impl Store {
         self.deadlines.replace(&key, entry.expires_at.take(), None);
         self.accounting.replaced(&entry.value, &value);
         entry.value = value;
+        record_put(&mut self.effects, &key, entry);
         self.accounting.observe_peak();
         true
     }
@@ -178,6 +199,7 @@ impl Store {
                 None,
                 &mut self.accounting,
                 &mut self.deadlines,
+                &mut self.effects,
             );
         }
         self.accounting.observe_peak();
@@ -230,6 +252,9 @@ impl Store {
         let (stored_key, entry) = self.entries.remove_entry(key)?;
         if let Some(deadline) = entry.expires_at {
             self.deadlines.remove(&stored_key, deadline);
+        }
+        if let Some(batch) = &mut self.effects {
+            batch.push(Effect::Delete(&stored_key));
         }
         Some((stored_key, entry))
     }

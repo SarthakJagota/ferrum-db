@@ -19,12 +19,21 @@ fn body(store: &mut Store, args: &[&[u8]]) -> String {
 #[test]
 fn default_all_and_everything_use_the_same_order_and_separators() {
     let mut store = Store::new();
-    let sections = [b"server".as_slice(), b"memory", b"stats", b"keyspace"];
+    let sections = [
+        b"server".as_slice(),
+        b"memory",
+        b"stats",
+        b"keyspace",
+        b"persistence",
+    ];
     let parts: Vec<_> = sections
         .iter()
         .map(|name| body(&mut store, &[b"INFO", name]))
         .collect();
-    for (part, title) in parts.iter().zip(["Server", "Memory", "Stats", "Keyspace"]) {
+    for (part, title) in parts
+        .iter()
+        .zip(["Server", "Memory", "Stats", "Keyspace", "Persistence"])
+    {
         assert!(part.starts_with(&format!("# {title}\r\n")));
         assert!(part.ends_with("\r\n"));
         assert!(!part.contains("\r\n\r\n"));

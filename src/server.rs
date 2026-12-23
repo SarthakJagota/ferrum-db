@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use workers::Workers;
 
 use crate::command;
+use crate::persistence::{Aof, AofConfig};
 use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
@@ -19,10 +20,13 @@ mod expiration;
 mod maintenance;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
+#[cfg(test)]
+mod persistence_tests;
 mod workers;
 
 struct ServerState {
     store: Store,
+    aof: Option<Aof>,
     runtime: Runtime,
     // Optional hint used only by the mutex maintenance worker.
     has_deadlines: Option<Arc<AtomicBool>>,
@@ -32,6 +36,7 @@ impl ServerState {
     fn new(handle: ShutdownHandle) -> Self {
         Self {
             store: Store::new(),
+            aof: None,
             runtime: Runtime::new(handle),
             has_deadlines: None,
         }
@@ -40,16 +45,52 @@ impl ServerState {
     fn execute(&mut self, request: Frame) -> Frame {
         // INFO sees all previous completions. A subsequent socket error cannot
         // roll back this command or change how it was counted.
-        let response = command::execute_with_runtime(request, &mut self.store, Some(&self.runtime));
+        if self.runtime.persistence.failed {
+            return aof_error();
+        }
+        if self.aof.is_some() {
+            self.store.begin_effects();
+        }
+        let mut response =
+            command::execute_with_runtime(request, &mut self.store, Some(&self.runtime));
+        if !self.commit_effects() {
+            response = aof_error();
+        }
         self.publish_deadlines();
         self.runtime.completed(matches!(response, Frame::Error(_)));
         response
     }
 
     fn expire_due(&mut self, batch_size: usize) {
+        if self.runtime.persistence.failed {
+            return;
+        }
+        if self.aof.is_some() {
+            self.store.begin_effects();
+        }
         // Store counts clock failures and leaves all entries intact on error.
         let _result = self.store.expire_due(batch_size);
+        self.commit_effects();
         self.publish_deadlines();
+    }
+
+    fn commit_effects(&mut self) -> bool {
+        let Some(aof) = &mut self.aof else {
+            return true;
+        };
+        // This state is still private to the mutex guard or dedicated owner.
+        // A journal failure makes it inaccessible to every subsequent command.
+        let result = aof.append(self.store.end_effects());
+        self.runtime.persistence = aof.stats();
+        if result.is_err() {
+            self.runtime.lifecycle.shutdown();
+            return false;
+        }
+        true
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.aof.as_mut().map_or(Ok(()), Aof::finish)
     }
 
     fn publish_deadlines(&self) {
@@ -60,6 +101,10 @@ impl ServerState {
             }
         }
     }
+}
+
+fn aof_error() -> Frame {
+    Frame::Error("ERR append-only persistence failed, restart required".into())
 }
 
 type SharedState = Arc<Mutex<ServerState>>;
@@ -168,7 +213,7 @@ pub struct ShutdownOutcome {
 pub struct Server {
     listener: TcpListener,
     config: ServerConfig,
-    handle: ShutdownHandle,
+    state: ServerState,
 }
 
 impl Server {
@@ -179,8 +224,18 @@ impl Server {
         Ok(Self {
             listener,
             config,
-            handle: ShutdownHandle::new(config.max_clients),
+            state: ServerState::new(ShutdownHandle::new(config.max_clients)),
         })
+    }
+
+    /// Bind a server and recover a locked append-only file before serving.
+    pub fn bind_with_aof(config: ServerConfig, aof: AofConfig) -> io::Result<Self> {
+        let mut server = Self::bind(config)?;
+        let (aof, store) = Aof::open(aof)?;
+        server.state.runtime.persistence = aof.stats();
+        server.state.aof = Some(aof);
+        server.state.store = store;
+        Ok(server)
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -188,14 +243,14 @@ impl Server {
     }
 
     pub fn shutdown_handle(&self) -> ShutdownHandle {
-        self.handle.clone()
+        self.state.runtime.lifecycle.clone()
     }
 
     pub fn run(self) -> io::Result<ShutdownOutcome> {
         let listener = self.listener;
         serve_source(
             self.config,
-            self.handle,
+            self.state,
             move || Some(listener.accept().map(|(socket, _)| socket)),
             true,
         )
@@ -215,7 +270,7 @@ pub fn serve_with_engine(
     config.validate()?;
     serve_source(
         config,
-        ShutdownHandle::new(config.max_clients),
+        ServerState::new(ShutdownHandle::new(config.max_clients)),
         move || incoming.next(),
         false,
     )?;
@@ -231,9 +286,9 @@ enum Database {
 }
 
 impl Database {
-    fn start(config: ServerConfig, handle: ShutdownHandle) -> io::Result<Self> {
+    fn start(config: ServerConfig, state: ServerState) -> io::Result<Self> {
         let schedule = maintenance::Schedule::new(config.expiry_interval, config.expiry_batch_size);
-        Self::with_schedule(config.engine, ServerState::new(handle), schedule)
+        Self::with_schedule(config.engine, state, schedule)
     }
 
     #[cfg(test)]
@@ -295,8 +350,7 @@ impl Database {
                         .join()
                         .map_err(|_| io::Error::other("expiration worker panicked"))??;
                 }
-                drop(lock_state(&state)?);
-                Ok(())
+                lock_state(&state)?.finish()
             }
             Self::Dedicated(owner) => owner.shutdown(),
         }
@@ -364,11 +418,12 @@ impl Worker {
 
 fn serve_source(
     config: ServerConfig,
-    handle: ShutdownHandle,
+    state: ServerState,
     mut next: impl FnMut() -> Option<io::Result<TcpStream>>,
     live: bool,
 ) -> io::Result<ShutdownOutcome> {
-    let database = match Database::start(config, handle.clone()) {
+    let handle = state.runtime.lifecycle.clone();
+    let database = match Database::start(config, state) {
         Ok(db) => db,
         Err(e) => {
             handle.shutdown();

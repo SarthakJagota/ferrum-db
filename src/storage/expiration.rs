@@ -1,6 +1,6 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
 use super::deadlines::DeadlineIndex;
-use super::{Entry, Store, Value, write_entry};
+use super::{Batch, Effect, Entry, Store, Value, write_entry};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -110,7 +110,13 @@ fn update_deadline(
     key: &[u8],
     deadlines: &mut DeadlineIndex,
     deadline: Option<NonZeroU64>,
+    effects: &mut Option<Batch>,
 ) {
+    if entry.expires_at != deadline
+        && let Some(batch) = effects
+    {
+        batch.push(Effect::Deadline(key, deadline));
+    }
     deadlines.replace(key, entry.expires_at, deadline);
     entry.expires_at = deadline;
 }
@@ -158,8 +164,12 @@ impl Store {
             }
         };
         self.accounting.expiration_cycles = self.accounting.expiration_cycles.saturating_add(1);
+        Ok(self.expire_due_at(now, budget))
+    }
+
+    fn expire_due_at(&mut self, now: u64, budget: usize) -> usize {
         let mut removed = 0;
-        while removed < budget {
+        while removed < budget && self.effects.as_ref().is_none_or(Batch::can_add_removal) {
             let Some((deadline, key)) = self.deadlines.pop_due(now) else {
                 break;
             };
@@ -168,10 +178,13 @@ impl Store {
                 .remove_entry(key.as_slice())
                 .expect("indexed key is missing");
             assert_eq!(entry.expires_at, Some(deadline));
+            if let Some(batch) = &mut self.effects {
+                batch.push(Effect::Delete(&stored));
+            }
             self.accounting.removed(&stored, &entry, Removal::Active);
             removed += 1;
         }
-        Ok(removed)
+        removed
     }
 
     // Every keyed operation samples at most once. With no deadlines there is
@@ -281,6 +294,7 @@ impl Store {
             expires_at,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.effects,
         );
         self.accounting.observe_peak();
         Ok(true)
@@ -321,7 +335,7 @@ impl Store {
         if proposed.is_none() {
             self.reclaim(key, Removal::Immediate);
         } else {
-            update_deadline(entry, key, &mut self.deadlines, proposed);
+            update_deadline(entry, key, &mut self.deadlines, proposed, &mut self.effects);
         }
         Ok(true)
     }
@@ -335,7 +349,7 @@ impl Store {
         if entry.expires_at.is_none() {
             return Ok(false);
         }
-        update_deadline(entry, key, &mut self.deadlines, None);
+        update_deadline(entry, key, &mut self.deadlines, None, &mut self.effects);
         Ok(true)
     }
 
@@ -357,8 +371,59 @@ impl Store {
         }
         // Zero is already due at every valid Unix timestamp.
         let next = deadline.and_then(NonZeroU64::new);
-        update_deadline(entry, key, &mut self.deadlines, next);
+        update_deadline(entry, key, &mut self.deadlines, next, &mut self.effects);
         Ok(entry.lifetime(now))
+    }
+}
+
+impl Store {
+    pub(crate) fn begin_effects(&mut self) {
+        assert!(self.effects.is_none());
+        self.effects = Some(Batch::default());
+    }
+
+    pub(crate) fn end_effects(&mut self) -> Batch {
+        self.effects.take().expect("mutation recording in progress")
+    }
+
+    pub(crate) fn replay_effects(&mut self, effects: Vec<Effect<'_>>) -> std::io::Result<()> {
+        assert!(self.effects.is_none());
+        for effect in effects {
+            match effect {
+                Effect::Put(key, value, deadline) => {
+                    write_entry(
+                        self.entries.entry(key.to_vec()),
+                        Value::String(value.to_vec()),
+                        deadline,
+                        &mut self.accounting,
+                        &mut self.deadlines,
+                        &mut self.effects,
+                    );
+                }
+                Effect::Delete(key) => {
+                    self.reclaim(key, Removal::Explicit);
+                }
+                Effect::Deadline(key, deadline) => {
+                    let entry = self.entries.get_mut(key).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "deadline for missing AOF key",
+                        )
+                    })?;
+                    update_deadline(entry, key, &mut self.deadlines, deadline, &mut self.effects);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_recovery(&mut self) -> Result<(), TimeError> {
+        if self.has_deadlines() {
+            let now = self.clock.now()?;
+            self.expire_due_at(now, usize::MAX);
+        }
+        self.accounting.reset_recovery_events();
+        Ok(())
     }
 }
 
