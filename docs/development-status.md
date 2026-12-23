@@ -1,5 +1,11 @@
 # FerrumDB development status
 
+## Phase 8C
+
+Both engines support synchronous SAVE and FERRUMDB.COMPACT. Snapshots restore explicitly and can seed a fresh journal. Compaction keeps the v1 journal format and uses a stable path lock across same-directory replacement. The server now supports 23 RESP2 commands and continues to default to the mutex engine with persistence disabled. [Format and recovery precedence](persistence.md#database-snapshots-and-aof-compaction)
+
+Phase 8 is complete. Verification passed **373 default and release Rust tests**, **377 all-feature Rust tests** and **25 Python tests**. All 357 Phase 8B default tests still pass. The 23-command redis-py checks, crash and publication fault tests, and benchmark smoke runs passed. Release trials at 1,000 and 5,000 base keys measured snapshot and compaction stalls alongside the reduction in journal size and replay time. [Measurements and reproduction](persistence.md#phase-8c-demonstration-and-measurements)
+
 ## Phase 8B
 
 Both engines support `always`, `everysec` and `no` synchronization with persistence disabled by default. Strict startup validates an entire journal. Explicit incomplete-tail repair backs up the original and synchronizes the truncated journal. Recovery writes and synchronizes expiration deletions before serving, so a later backward clock adjustment cannot recover those deleted keys from the journal. [Durability and startup behavior](persistence.md)

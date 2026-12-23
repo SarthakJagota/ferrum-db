@@ -1,6 +1,6 @@
 # Persistence integration design
 
-Both execution engines capture canonical effects and append them in database order. Phase 8B adds periodic sync, explicit tail repair and durable startup expiration. [Current AOF implementation and verification](persistence.md)
+Both execution engines capture canonical effects and append them in database order. The same execution boundary now protects streamed snapshots and synchronous compaction. [Persistence implementation and verification](persistence.md)
 
 ## Capture applied effects
 
@@ -37,6 +37,14 @@ The wall clock determines expiration. The independent periodic sync timer uses `
 
 After valid-prefix replay the clock is sampled before a potential repair. A private startup store uses the usual expiration path to collect bounded delete batches. Sync of these frames is required before serving. If startup fails mid-cleanup, a later replay can see complete deletion frames already written and still has to handle any incomplete final frame under the configured policy. A startup that completed the sync cannot later restore those deleted entries just because its wall time moved backward.
 
+## State images and replacement
+
+The store yields borrowed key, value and absolute deadline tuples at a caller-supplied cutoff. A writer consumes this iterator inside the same exclusive execution boundary that protects appends. It groups canonical Puts into bounded frames and never collects the full image into another map or byte buffer. After compaction publishes, the owner removes keys due at the same cutoff from memory. Applying this removal before publication could discard a key on an unsuccessful compaction. Applying it after releasing the gate could let a backward clock expose a key absent from the compacted file.
+
+Snapshots reuse the Put frame codec with independent magic and a required footer. The loader rejects duplicates before inserting a key and invokes the existing accounting and deadline index update path. Ordinary replay still allows later puts to replace earlier entries. No journal offset or checkpoint from an arbitrary AOF is used with a snapshot. A new seeded AOF is an explicit, synchronized starting history.
+
+The configured filename acts as the publication pointer, so there is no manifest or generation selection. A staging file is fully encoded and synchronized beside its destination. For compaction, both the previous data handle and replacement handle are locked before rename, and the stable sidecar spans the entire operation. The pre-opened writer already sits at the replacement's end and transfers directly into the live AOF. A pre-rename failure leaves the active writer intact. A failure after switching handles can never send subsequent appends to the obsolete file. Unix syncs the parent directory after publication. Windows file sharing and replacement support are filesystem-dependent. [Platform behavior and crash cases](persistence.md#journal-replacement-and-writer-locks)
+
 ## Verification design
 
 - The writer trait makes short, zero-length and interrupted writes deterministic. Injected errors distinguish a failed append after some accepted bytes from a flush or sync error after a complete record. The counters track this distinction and retries stay blocked.
@@ -44,5 +52,6 @@ After valid-prefix replay the clock is sampled before a potential repair. A priv
 - Manual clock tests replay PERSIST, replacement and a due key before restarting again with an earlier timestamp. They check that the delete was synced even with deferred policies and that a second startup writes no duplicate delete.
 - Subprocess tests kill only the child they start and restart under the same journal path. Exact assertions cover sync-on-ack and repaired prefixes. Weaker-policy assertions verify an ordered prefix and atomicity. An OS process kill leaves the filesystem and storage stack running, so hardware power-loss behavior remains untested.
 - Both engines run concurrent commands with persistence. Capacity-one dedicated tests exercise queue pressure, periodic sync progress and a failed periodic sync while traffic is in flight.
+- Snapshot and compaction tests use deterministic write, sync and replacement failures and stop private subprocesses at file-publication barriers. TCP integration tests verify both engines, including concurrent writes around compaction, append after publication, explicit snapshot import, and graceful shutdown.
 
 See the file format, backup and crash boundaries in the persistence guide. [Append-only persistence](persistence.md)

@@ -2,7 +2,9 @@
 
 ## AOF ordering across engines
 
-When AOF is enabled, the mutex guard or dedicated owner retains exclusive access through effect collection, append and any required sync. Network encoding and writes happen afterward. An AOF failure prevents further execution before another command can inspect tentative state. Active expiration uses the same journal order as commands. Graceful shutdown drains admitted work, joins maintenance and calls the final file sync before releasing the journal lock. Disk stalls therefore delay commands and can outlast a socket grace period. [Write ordering and durability](persistence.md#execution-and-visibility)
+SAVE and FERRUMDB.COMPACT hold the mutex guard or dedicated owner until their file operations finish. The live-state iterator borrows the store, so serialization requires neither a clone of the dataset nor concurrent mutation support. Foreground commands and maintenance wait during the operation. Socket writes still happen outside the execution boundary. After publishing a compaction, the owner switches to the locked replacement handle and removes the same due keys it excluded from the image before admitting another operation. [Compaction execution and publication](persistence.md#journal-replacement-and-writer-locks)
+
+When AOF is enabled, the mutex guard or dedicated owner retains exclusive access through effect collection, append and any required sync. Network encoding and writes happen afterward. An AOF failure prevents further execution before another command can inspect tentative state. Active expiration uses the same journal order as commands. Graceful shutdown stops maintenance and drains admitted work. The mutex coordinator joins its maintainer before the final sync, and the dedicated owner runs the final sync before its thread exits. Disk stalls delay commands and can outlast a socket grace period. [Write ordering and durability](persistence.md#execution-and-visibility)
 
 ## Command time and lazy cleanup
 

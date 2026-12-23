@@ -1,6 +1,8 @@
 # FerrumDB architecture
 
-## Append-only persistence and recovery
+## Persistence and recovery
+
+SAVE and FERRUMDB.COMPACT run at the server's database execution boundary. They borrow live entries at one wall-clock sample and stream bounded Put batches. The snapshot codec adds a validated footer and restores into a private store before serving. Journal compaction publishes the same data in existing AOF v1 frames. A stable sidecar lock protects the configured path across replacement, and the owner switches directly to the already-open locked replacement handle. [File layouts, startup precedence and publication](persistence.md#database-snapshots-and-aof-compaction)
 
 The server recovers storage before serving client requests. The mutex guard or dedicated owner controls the store, runtime and optional journal. Storage collects canonical binary effects after the persistence preflight, and the server appends one frame per effectful command or active cycle. Replies leave the execution boundary after the configured acknowledgement step. The same owner handles periodic and final sync. A write, flush or sync failure prevents later execution and begins shutdown. [Format, replay and durability](persistence.md)
 

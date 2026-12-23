@@ -31,6 +31,8 @@ All commands require a nonempty RESP2 array of bulk strings. Command names and s
 | `TTL key` | Integer seconds, -1 or -2 | Half-second rounding up | FerrumDB treats the exact deadline as expired | Passed missing and persistent states |
 | `PTTL key` | Integer milliseconds, -1 or -2 | Millisecond precision | Same deadline boundary as TTL | Passed live, persistent and missing states |
 | `PERSIST key` | Integer 1 or 0 | Clears a live deadline | Keeps the value and returns 0 if no live deadline exists | Passed removal, repeat and missing-key cases |
+| `SAVE` | Simple string OK | No arguments | Synchronous snapshot to the configured path, using the FerrumDB snapshot format | Passed snapshot creation and explicit restore |
+| `FERRUMDB.COMPACT` | Simple string OK | No arguments | FerrumDB-specific synchronous AOF rewrite | Passed restart after compaction and binary-data recovery |
 
 ## Protocol and limits
 
@@ -64,7 +66,7 @@ FerrumDB uses an ordered deadline index and a fixed interval and batch budget. T
 
 ## Append-only file compatibility
 
-FerrumDB's version 1 binary journal stores canonical storage effects. Redis AOF files use a different format. The `always`, `everysec` and `no` labels describe FerrumDB's acknowledgement and synchronization points. Strict recovery is the default, with explicit `truncate-tail` repair available for an incomplete final frame. `INFO PERSISTENCE` preserves its existing fields and adds synchronization, repair and startup expiration counters. The 21-command redis-py matrix also runs with persistence enabled on both engines and verifies a binary batch and an absolute expiration deadline after restart. [Format and recovery behavior](persistence.md)
+FerrumDB's version 1 binary journal stores canonical storage effects. Its snapshot format uses checksummed Put frames and a completion footer. Redis AOF and RDB files use different formats. The `always`, `everysec` and `no` labels describe FerrumDB's acknowledgement and synchronization points. Strict recovery is the default, with explicit `truncate-tail` repair available for an incomplete final frame. The 23-command redis-py checks exercise SAVE and FERRUMDB.COMPACT on both engines, plus binary batches and absolute expiration deadlines after restoring each persistence format. [Format and recovery behavior](persistence.md)
 
 ## Client limits and local shutdown
 

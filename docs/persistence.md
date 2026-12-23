@@ -1,4 +1,4 @@
-# Append-only persistence
+# Persistence
 
 FerrumDB can recover from a versioned append-only file (AOF). Enable it when starting the server.
 
@@ -54,7 +54,7 @@ Each key or value is a four-byte byte length followed by exactly that many bytes
 
 ## Startup and recovery
 
-FerrumDB opens or creates the file and holds an exclusive file lock through validation, any repair, all appends and shutdown. A newly created file receives a header. Existing files require a complete valid header, including files of zero bytes. A second cooperating writer fails to start. File locks can be advisory and depend on the OS and filesystem. Keep the path stable and use one FerrumDB process per journal. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)
+FerrumDB acquires a stable sibling lock and the journal's exclusive file lock before validation, then holds both through repair, appends and shutdown. A newly created file receives a header. Existing files require a complete valid header, including files of zero bytes. A second cooperating writer fails to start. File locks can be advisory and depend on the OS and filesystem. Keep the path stable and use one FerrumDB process per journal. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)
 
 Strict is the default. It validates the header, format version, lengths, checksums and effect history in order and refuses startup on incomplete or corrupt records. Normal replay applies complete decoded batches and rebuilds the ordered index and storage accounting without running commands or checking intermediate deadlines. The last valid byte offset is the end of the last completely validated and replayed record.
 
@@ -83,7 +83,7 @@ Recovery-generated frames and expirations have separate counters. A subsequent r
 
 The file owner flushes and calls `File::sync_all`. It writes directly through `File` without a user-space write buffer. The everysec deadline uses monotonic time independently of expiration wall time. Clean periodic ticks skip the file operation. The mutex engine reuses its maintenance thread. The dedicated owner checks deadlines even if its queue stays full. Sync keeps the same exclusive database access as journal appends, so a slow sync stalls commands. The next interval begins after the sync attempt, and missed ticks do not accumulate. Thread scheduling, time waiting for exclusive access and filesystem stalls can extend the window beyond one second.
 
-A successful file sync asks the OS to persist file content and metadata. FerrumDB does not separately sync parent directory entries for a new journal or backup. OS, filesystem and storage-device behavior can affect survival after a power loss. Process termination can leave OS cache pages intact. [Rust file synchronization](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
+A successful file sync asks the OS to persist file content and metadata. For ordinary journal creation and tail backups, FerrumDB relies on the filesystem for parent directory entries. Publication of snapshots and compacted journals has a separate directory sync on Unix. OS, filesystem and storage-device behavior can affect survival after a power loss. Process termination can leave OS cache pages intact. [Rust file synchronization](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
 
 ## Failure boundaries
 
@@ -104,22 +104,125 @@ Short writes and interrupted writes are handled by `write_all`. A terminal frame
 | Field | Meaning |
 | --- | --- |
 | `aof_enabled` | 0 or 1 |
-| `aof_current_size` | Validated or repaired file size plus newly accepted bytes, including a partial append on terminal failure |
+| `aof_current_size` | Active file bytes after recovery or replacement, plus accepted appends including a partial append on terminal failure |
 | `aof_last_write_status` | `ok`, `err` on terminal failure, or `n/a` when disabled |
 | `ferrumdb_aof_fsync_policy` | `always`, `everysec`, `no` or `disabled` |
-| `ferrumdb_aof_records_written` | Complete frames appended this process, including startup deletes and complete frames before failed syncs |
+| `ferrumdb_aof_records_written` | Complete frames appended this process, including startup deletes and complete frames before failed syncs. Image frames created by compaction or seeding are excluded. |
+| `ferrumdb_aof_current_file_records` | Complete frames in the active journal. Updates to the new frame count at compaction. |
 | `ferrumdb_aof_write_errors` | Frame construction or append failures |
-| `ferrumdb_aof_sync_count` | Successful journal syncs, including applicable header, repair and recovery syncs |
-| `ferrumdb_aof_sync_errors` | Failed flush or sync operations. A terminal failure prevents another attempt. |
+| `ferrumdb_aof_sync_count` | Successful journal syncs, including applicable header, repair, seed, recovery and replacement-file syncs |
+| `ferrumdb_aof_sync_errors` | Failed journal flushes or file syncs, including failed compaction staging syncs. A staging failure leaves the active writer usable. |
 | `ferrumdb_aof_sync_micros_total` | Cumulative elapsed microseconds of journal flush and sync calls, including failures. Separate backup-file syncs are excluded. |
 | `ferrumdb_aof_unsynced_records` | Complete frames written since the last successful sync. The header and partial writes are excluded. |
 | `ferrumdb_aof_last_sync_status` | `ok` after a successful sync, `err` after failure or `n/a` before any journal sync |
 | `ferrumdb_aof_replayed_records` | Complete frames applied from the existing file during startup |
+| `ferrumdb_aof_replay_duration_us` | Monotonic microseconds spent validating and replaying the existing journal prefix. Excludes process startup, file lock acquisition, repair and startup expiration. |
 | `ferrumdb_aof_repaired_bytes` | Physical bytes removed from the incomplete suffix at startup |
 | `ferrumdb_aof_recovery_expirations` | Keys deleted and journaled during this startup |
 | `ferrumdb_aof_recovery_records` | New frames containing those startup expirations |
 
-INFO retains its section filtering and excludes journal and backup paths. Shutdown can make the failure counters unobservable to clients. These measurements describe FerrumDB's file operations. Without compaction, the journal grows with mutations and startup cost grows with the file.
+INFO retains its section filtering and excludes journal and backup paths. Shutdown can make the failure counters unobservable to clients. These measurements describe FerrumDB's file operations. The journal grows with mutations until an explicit compaction.
+
+## Database snapshots and AOF compaction
+
+~~~powershell
+cargo run --release -- --appendonly yes --aof-file target/demo.aof --snapshot-file target/demo.snap --appendfsync everysec --interactive
+~~~
+
+In a local client, run the following commands. SAVE requires a configured snapshot path. FERRUMDB.COMPACT requires append-only persistence. Each replies with `OK` after successful publication. Both are foreground operations. They hold the database execution boundary across serialization, file sync and publication. Client commands, active expiration and periodic AOF sync wait for that work. A long operation can exceed a client's socket timeout, even if it eventually publishes.
+
+~~~text
+SET example value
+SAVE
+FERRUMDB.COMPACT
+INFO PERSISTENCE
+~~~
+
+### Snapshot format and recovery
+
+The FerrumDB snapshot format stores a point-in-time image in its own binary format. Its 12-byte header is ASCII `FERRUMSNP`, a zero byte and version `01 00`. Unsigned numbers use little-endian byte order.
+
+| Region | Bytes and contents |
+| --- | --- |
+| Header | 12 bytes |
+| Zero or more frames | Four-byte payload length, payload, and a four-byte CRC-32 of the length and payload. The payload begins with a four-byte positive effect count followed by canonical Put effects. Each effect is tag 1, four-byte key length and key, four-byte value length and value, and an eight-byte absolute Unix millisecond deadline. Deadline zero represents a persistent key. |
+| Required 16-byte footer | Four-byte zero sentinel, eight-byte key count and four-byte CRC-32 of those preceding 12 footer bytes. EOF must immediately follow the footer. |
+
+Frames reuse the AOF v1 bounds. Key and value lengths are validated before allocation. Reading is streaming, with a bounded frame buffer and the reconstructed store in memory. The decoder rejects checksum failures, missing frames, duplicate keys, unexpected effect types, unsupported versions, trailing bytes and any missing or invalid footer. The key count must match the restored map. The format is specific to FerrumDB.
+
+SAVE samples the clock once when deadlines exist, borrows live entries, and writes them without changing values, deadlines or accounting. Restoration validates the complete image into a private store, rebuilds the deadline index and accounting, and filters keys due at the recovery sample. Expiry retains the original absolute deadline. A required clock failure refuses the operation.
+
+~~~powershell
+cargo run --release -- --restore-snapshot target/demo.snap --interactive
+cargo run --release -- --restore-snapshot target/demo.snap --appendonly yes --aof-file target/imported.aof --interactive
+~~~
+
+Ordinary AOF startup uses only the configured journal. A snapshot is loaded only with `--restore-snapshot`. When combined with AOF, the target journal must be absent. FerrumDB synchronizes a full version 1 journal and installs it with a same-directory hard link that fails if the destination already exists. Start subsequent servers with the seeded AOF path and no restore argument. This makes startup expiry in that imported history durable under every policy. A standalone snapshot stays immutable. Selecting an old snapshot again intentionally restores that historical image and reevaluates its deadlines at the new wall time. A backward clock may make an entry in that archived image live again if the archive still contains it.
+
+### Journal replacement and writer locks
+
+Compaction walks the same live state and writes it as canonical Put effects in version 1 AOF frames. It collects roughly 1 MiB per frame and places a larger legal Put into an independent frame. A deleted key or a key due at the captured timestamp has no Put. After publication, the owner removes the same due keys from memory using that timestamp, so later commands cannot write deadline changes for entries omitted from recovered history. The compacted file represents a single consistent cut even when its image spans several frames.
+
+Both SAVE and compaction create an exclusive sibling temporary file, write a complete image, and flush and sync it before publication. They publish via same-directory rename. AOF compaction locks the replacement data file before rename and immediately assigns that open, end-positioned handle to the writer after rename. The old file stays open and locked until this switch. The configured journal path is the only startup authority, so recovery never scans temporary filenames.
+
+The empty sibling file `<journal>.ferrumdb-lock` holds a stable exclusive OS lock for the server's lifetime. SAVE briefly locks the corresponding sidecar for its destination. Leave sidecars in place. Windows denies deletion and rename of the sidecar while its handle is open. On Unix, access to the data directory must prevent external unlink, rename or modification while a server runs. Operate on a single configured path per journal and avoid hard-link aliases. Stop older FerrumDB versions before upgrading. They can read the same v1 format, but homogeneous Phase 8C writers are required around replacement because older binaries do not take the sidecar lock.
+
+Linux provides atomic destination replacement for a same-filesystem rename and keeps open handles attached to their original files. Rust maps Windows rename to native replacement APIs, subject to filesystem support and sharing modes. Windows 11 verification exercised publication with both AOF handles open and locked. Sharing or permission failures leave the prior file in place on supported local filesystems. FerrumDB uses no delete-first fallback. Files are synchronized before rename, and Unix also synchronizes the parent directory afterward. On Windows, namespace persistence across hardware power loss depends on the filesystem and OS. Use a local filesystem that supports same-directory replacement. If online compaction fails due to a filesystem limitation, take a snapshot, stop the server and restore it into a new AOF on a supported local volume. A fresh path preserves the old journal for recovery. [Linux rename semantics](https://man7.org/linux/man-pages/man2/rename.2.html) · [Linux directory sync](https://man7.org/linux/man-pages/man2/fsync.2.html) · [Rust rename platform behavior](https://doc.rust-lang.org/std/fs/fn.rename.html) · [Windows file sharing modes](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+
+| Interruption or error | Authoritative state |
+| --- | --- |
+| Before staging, during temporary creation or serialization, or before replacement sync | The current journal or prior snapshot remains authoritative. |
+| After replacement sync and before rename | The previous path remains authoritative. A complete staging file can be left behind by a killed process. |
+| At rename | On supported local filesystems the destination resolves to the old complete image or new complete image. |
+| After rename, before switching handles | The new complete image is at the configured path. The execution gate stays held and both file identities are locked. |
+| Before parent-directory sync completes | The new file is visible to process restart. Power-loss persistence depends on namespace durability. An AOF directory-sync failure closes execution and requires restart. A snapshot directory-sync failure reports that publication occurred with uncertain directory durability. |
+| After publication or while returning a reply | The new image is authoritative and the writer uses its handle. A lost reply can conceal successful publication. |
+| During later mutations | Normal `always`, `everysec` or `no` acknowledgement rules apply to appends on the replacement. |
+
+A serialization, write, temporary-sync or rename error before publication preserves the old authority. The process removes temporary names it allocated when an operation returns an error. It intentionally leaves names from killed processes alone. They are unreferenced and can be inspected or removed after the server stops. Synchronous publication temporarily requires space for the old and new images. The tests inject failures at sync and rename, and kill isolated subprocesses immediately before and after the rename. These tests exercise process-crash behavior.
+
+### Snapshot and compaction counters
+
+| INFO field | Meaning |
+| --- | --- |
+| `ferrumdb_snapshot_count` | Successfully published SAVE operations in this process |
+| `ferrumdb_snapshot_last_status` | Result of the last configured SAVE attempt. `n/a` before one has run. |
+| `ferrumdb_snapshot_last_duration_ms` | Elapsed monotonic milliseconds for that attempt |
+| `ferrumdb_snapshot_last_size_bytes` | Size of the last successfully published snapshot, or zero before success |
+| `ferrumdb_snapshot_restore_duration_us` | Monotonic time to validate and restore the snapshot at startup. Excludes time seeding a new AOF. |
+| `ferrumdb_aof_compaction_count` | Successfully completed compactions in this process |
+| `ferrumdb_aof_compaction_last_status` | Result of the last configured compaction attempt |
+| `ferrumdb_aof_compaction_last_duration_ms` | Elapsed monotonic milliseconds for that attempt |
+| `ferrumdb_aof_compaction_before_bytes` | Journal size at the start of the most recent attempt |
+| `ferrumdb_aof_compaction_after_bytes` | Journal size immediately after the most recent successful compaction |
+
+### Phase 8C demonstration and measurements
+
+~~~powershell
+cargo build --release
+python -B examples/compaction.py
+python -B examples/compaction.py --measure
+~~~
+
+The demonstration creates 1,000 base keys on each engine, overwrites a fifth of them three times and deletes 100. It adds binary, empty and volatile values, checks the expected values and misses after restart, then appends and verifies a new value. Both engines recovered 903 live keys, returned `PTTL -2` for the key due during downtime, and restored the snapshot separately. The journals went from 255,323 bytes and 616 frames to 138,702 bytes and one frame, a 45.68% reduction.
+
+Release trials ran on Windows 11 loopback, on an Intel Core i5-12450H, using `appendfsync no` and three trials per engine and size. Initial values were 128 bytes. The same fifth of each dataset was overwritten three times, and a tenth was deleted. The measured trials included one live absolute deadline but skipped the short-lived demonstration key. Reduction is `(before - after) / before × 100`.
+
+| Engine | Base keys | Original AOF bytes | Compacted bytes | Reduction | Frames before → after | Snapshot bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mutex | 1000 | 255258 | 138702 | 45.66% | 614 → 1 | 138718 |
+| mutex | 5000 | 1275786 | 693102 | 45.67% | 3058 → 1 | 693118 |
+| dedicated | 1000 | 255258 | 138702 | 45.66% | 614 → 1 | 138718 |
+| dedicated | 5000 | 1275786 | 693102 | 45.67% | 3058 → 1 | 693118 |
+
+| Engine | Base keys | SAVE RTT µs | Compact RTT µs | Replay before → after µs | Snapshot restore µs | Overlapping SAVE PING µs | Overlapping compaction PING µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mutex | 1000 | 3759.60 | 3759.90 | 1111 → 846 | 938 | 3668.80 | 3642.20 |
+| mutex | 5000 | 26319.70 | 7040.70 | 5697 → 3214 | 3378 | 26591.70 | 7137.60 |
+| dedicated | 1000 | 3435.60 | 4193.50 | 1392 → 733 | 1027 | 3358.90 | 3896.20 |
+| dedicated | 5000 | 27156.10 | 6359.70 | 5605 → 2874 | 3400 | 27085.30 | 6307.90 |
+
+Each column is the median of three trials. The two PING columns use the highest PING RTT overlapping the corresponding operation in each trial on a second client. Replay and snapshot restore timings come from the server, excluding executable startup. The highest observed SAVE RTT was 123.0 ms for a dedicated 5,000-key trial, with an overlapping PING at 123.2 ms. These measurements show the foreground cost and reduced replay time for this overwrite-heavy workload. Size or replay improvements depend on how much obsolete history the input contains.
 
 ## Phase 8B demonstration and measurements
 

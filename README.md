@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 8B** adds periodic AOF synchronization, explicit incomplete-tail repair and durable startup expiration on both execution engines. FerrumDB supports 21 RESP2 commands and exposes journal state through `INFO PERSISTENCE`. [Persistence guide](docs/persistence.md) · [Development status](docs/development-status.md)
+**Phase 8C** adds explicit snapshot restore and synchronous AOF compaction on both execution engines. FerrumDB supports 23 RESP2 server commands and exposes persistence state through `INFO PERSISTENCE`. [Persistence guide](docs/persistence.md) · [Development status](docs/development-status.md)
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
 
@@ -84,6 +84,21 @@ Restart with the same path to recover values and absolute deadlines. The default
 
 Run `cargo build --release` followed by `python -B examples/crash_recovery.py` for an isolated crash, restart and repair demonstration on both engines. Add `--measure` for matched release SET trials across all durability configurations. [File format, guarantees and measurements](docs/persistence.md)
 
+### Snapshots and journal compaction
+
+| Command | Result |
+| --- | --- |
+| `SAVE` | Writes a consistent snapshot to the configured `--snapshot-file` and returns `+OK` |
+| `FERRUMDB.COMPACT` | Replaces the active AOF with a compact image of the live data and returns `+OK` |
+
+```powershell
+cargo run --release -- --appendonly yes --aof-file target/demo.aof --snapshot-file target/demo.snap --interactive
+```
+
+Run SAVE and FERRUMDB.COMPACT from a local RESP2 client. Both block execution on the database until publication finishes. Use `--restore-snapshot target/demo.snap` to load a snapshot explicitly. When also enabling AOF, supply a new journal path. Ordinary AOF startup recovers only the configured journal. Leave the sibling `.ferrumdb-lock` files in place. [Snapshot format, recovery and file replacement](docs/persistence.md#database-snapshots-and-aof-compaction)
+
+Run `cargo build --release`, then `python -B examples/compaction.py` to see a verified snapshot, compaction and restart on each engine. Add `--measure` for repeated trials at 1,000 and 5,000 base keys. [Observed results](docs/persistence.md#phase-8c-demonstration-and-measurements)
+
 ### INFO and server statistics
 
 Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insensitive. The server returns one bulk string containing CRLF-terminated fields in the order below. A blank line separates sections.
@@ -95,7 +110,7 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
 | `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, immediate, lazy and active expiration totals, maintenance cycles, clock errors, stored volatile and persistent counts, and deadline-index entries and key-buffer capacity |
 | `KEYSPACE` | A `db0` row only when the database contains keys. `keys` and `expires` count physical records and stored deadlines. Unvisited expired records remain included. |
-| `PERSISTENCE` | Journal policy, byte size, record counts, sync timing, pending records, errors and recovery counters |
+| `PERSISTENCE` | Journal policy, byte size, frame counts, sync and recovery timing, snapshot and compaction outcomes |
 
 `INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all six supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
 
@@ -225,7 +240,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [ ] Configurable memory limits and LRU and LFU eviction policies
 - [x] Optional append-only persistence and strict startup recovery
 - [x] Every-second journal sync, explicit tail repair with backup and crash recovery verification
-- [ ] Snapshots and automatic recovery of a truncated log tail
+- [x] Snapshot creation, explicit restoration and synchronous AOF compaction
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
 - [ ] CI/CD and Docker deployment
@@ -516,7 +531,7 @@ Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply f
 
 ### Independent client verification
 
-The optional [redis-py check](tests/redis_interop.py) runs both engines in turn on private loopback ports, exercises all 21 commands and stops each process. It requires no separately running Redis instance. Run from the repository root in PowerShell.
+The optional [redis-py check](tests/redis_interop.py) runs both engines in turn on private loopback ports, exercises all 23 server commands and stops each process. It requires no separately running Redis instance. Run from the repository root in PowerShell.
 
 ~~~powershell
 cargo build --release
