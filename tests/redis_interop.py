@@ -270,9 +270,11 @@ def verify_idle(port):
 def verify_persistence(engine):
     with TemporaryDirectory(prefix="ferrumdb-redis-interop-") as directory:
         path = str(Path(directory) / "redis-py.aof")
+        snapshot = str(Path(directory) / "redis-py.snap")
         queue_options = ("--queue-capacity", "1") if engine == "dedicated" else ()
         options = (*queue_options, "--appendonly", "yes", "--aof-file", path,
-                   "--appendfsync", "always", "--aof-recovery", "strict")
+                   "--appendfsync", "always", "--aof-recovery", "strict",
+                   "--snapshot-file", snapshot)
 
         def connect(port):
             return redis.Redis(host="127.0.0.1", port=port, protocol=2, driver_info=None,
@@ -287,6 +289,10 @@ def verify_persistence(engine):
                 stats = client.info("persistence")
                 check("Persistence policy", stats["ferrumdb_aof_fsync_policy"], "always")
                 check("Synchronized before ACK", stats["ferrumdb_aof_unsynced_records"], 0)
+                check("SAVE through redis-py", client.save(), True)
+                check("Synchronous AOF compaction", client.execute_command("FERRUMDB.COMPACT"), b"OK")
+                compacted = client.info("persistence")
+                check("Compaction counted", compacted["ferrumdb_aof_compaction_count"], 1)
 
         with local_server(engine, *options) as (port, _):
             with connect(port) as client:
@@ -295,7 +301,13 @@ def verify_persistence(engine):
                 check("Absolute deadline recovered", 0 < after <= before <= 60_000, True)
                 recovered = client.info("persistence")
                 check("Replay count", recovered["ferrumdb_aof_replayed_records"],
-                      stats["ferrumdb_aof_records_written"])
+                      compacted["ferrumdb_aof_current_file_records"])
+
+        with local_server(engine, *queue_options, "--restore-snapshot", snapshot) as (port, _):
+            with connect(port) as client:
+                check("Binary batch restored from snapshot", client.mget(b"\0\xff", b"other"),
+                      [b"\r\n\0", b"data"])
+                check("Absolute snapshot deadline", 0 < client.pttl(b"other") <= before, True)
 
 
 if __name__ == "__main__":
@@ -305,4 +317,4 @@ if __name__ == "__main__":
         with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
             verify_idle(tcp_port)
         verify_persistence(selected)
-    print("All 21 FerrumDB commands verified on both engines. Isolated servers stopped.")
+    print("All 23 FerrumDB server commands verified on both engines. Isolated servers stopped.")

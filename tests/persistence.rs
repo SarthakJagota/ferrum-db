@@ -1,5 +1,5 @@
 //! Exercise real RESP2 clients and restart isolated journals on both engines.
-use ferrumdb::persistence::{AofConfig, FsyncPolicy};
+use ferrumdb::persistence::{AofConfig, FsyncPolicy, PersistenceConfig};
 use ferrumdb::protocol::Frame;
 use ferrumdb::server::{Engine, Phase, Server, ServerConfig, ShutdownHandle, ShutdownOutcome};
 use std::fs;
@@ -376,5 +376,199 @@ fn concurrent_writes_replay_in_database_order_on_both_engines() {
             160
         );
         restart.finish();
+    }
+}
+
+#[test]
+fn snapshots_restore_explicitly_on_both_engines_and_only_seed_new_journals() {
+    for engine in ENGINES {
+        let tmp = Scratch::new();
+        let cfg = config(engine, false);
+        let path = tmp.0.join("state.snap");
+        let saved = Running::new(
+            Server::bind_with_persistence(
+                cfg,
+                PersistenceConfig {
+                    snapshot_file: Some(path.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let mut client = saved.client();
+        assert!(matches!(
+            client.call(&[b"FERRUMDB.COMPACT"]),
+            Frame::Error(_)
+        ));
+        assert!(matches!(client.call(&[b"SAVE", b"path"]), Frame::Error(_)));
+        client.ok(&[b"MSET", b"\0\xff", b"\0\r\n\xff", b"empty", b""]);
+        client.ok(&[b"SET", b"long", b"retained", b"PX", b"60000"]);
+        let due = time_ms() + 350;
+        client.ok(&[
+            b"SET",
+            b"offline",
+            b"due",
+            b"PXAT",
+            due.to_string().as_bytes(),
+        ]);
+        client.ok(&[b"sAvE"]);
+        let snapshot_stats = client.info(b"PERSISTENCE");
+        assert_eq!(metric(&snapshot_stats, "ferrumdb_snapshot_count"), 1);
+        assert_eq!(
+            metric(&snapshot_stats, "ferrumdb_snapshot_last_size_bytes"),
+            fs::metadata(&path).unwrap().len()
+        );
+        let Frame::Integer(prior_ttl) = client.call(&[b"PTTL", b"long"]) else {
+            panic!("expected TTL")
+        };
+        saved.finish();
+        wait_until_due(due);
+
+        let snapshot_bytes = fs::read(&path).unwrap();
+        let aof = journal(&tmp, FsyncPolicy::No);
+        let restore = |aof| PersistenceConfig {
+            restore_snapshot: Some(path.clone()),
+            aof,
+            ..Default::default()
+        };
+        let recovered = Running::new(Server::bind_with_persistence(cfg, restore(None)).unwrap());
+        let mut client = recovered.client();
+        assert_eq!(client.call(&[b"GET", b"\0\xff"]), bulk(b"\0\r\n\xff"));
+        assert_eq!(client.call(&[b"GET", b"empty"]), bulk(b""));
+        client.int(&[b"PTTL", b"offline"], -2);
+        let Frame::Integer(ttl) = client.call(&[b"PTTL", b"long"]) else {
+            panic!("expected TTL")
+        };
+        assert!(ttl > 0 && ttl <= prior_ttl);
+        assert!(matches!(client.call(&[b"SAVE"]), Frame::Error(_)));
+        recovered.finish();
+        assert!(!aof.path.exists());
+
+        let seeded =
+            Running::new(Server::bind_with_persistence(cfg, restore(Some(aof.clone()))).unwrap());
+        let mut client = seeded.client();
+        client.int(&[b"PTTL", b"offline"], -2);
+        let stats = client.info(b"PERSISTENCE");
+        assert_eq!(metric(&stats, "ferrumdb_aof_current_file_records"), 1);
+        assert_eq!(metric(&stats, "ferrumdb_aof_sync_count"), 1);
+        assert_eq!(metric(&stats, "ferrumdb_aof_unsynced_records"), 0);
+        client.ok(&[b"FERRUMDB.COMPACT"]);
+        client.ok(&[b"SET", b"after", b"appended"]);
+        seeded.finish();
+        let original = fs::read(&aof.path).unwrap();
+        assert!(
+            Server::bind_with_persistence(cfg, restore(Some(aof.clone())))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("new journal path")
+        );
+        assert_eq!(fs::read(&aof.path).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), snapshot_bytes);
+        let restart = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+        let mut client = restart.client();
+        assert_eq!(client.call(&[b"GET", b"after"]), bulk(b"appended"));
+        assert_eq!(client.call(&[b"GET", b"\0\xff"]), bulk(b"\0\r\n\xff"));
+        client.int(&[b"PTTL", b"offline"], -2);
+        assert_eq!(
+            metric(&client.info(b"STATS"), "ferrumdb_expiration_index_entries"),
+            1
+        );
+        restart.finish();
+
+        fs::write(&path, &snapshot_bytes[..snapshot_bytes.len() - 1]).unwrap();
+        assert!(Server::bind_with_persistence(cfg, restore(None)).is_err());
+    }
+}
+
+#[test]
+fn compaction_serializes_concurrent_commands_and_everysec_continues_on_both_engines() {
+    for engine in ENGINES {
+        let tmp = Scratch::new();
+        let cfg = config(engine, true);
+        let aof = journal(&tmp, FsyncPolicy::Everysec);
+        let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+        let mut control = first.client();
+        for _ in 0..64 {
+            control.ok(&[b"SET", b"overwritten", b"payload"]);
+        }
+        let barrier = std::sync::Barrier::new(5);
+        let expected = thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|id| {
+                    let mut worker = first.client();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        for round in 0..24 {
+                            assert!(matches!(
+                                worker.call(&[b"INCR", b"counter"]),
+                                Frame::Integer(_)
+                            ));
+                            let value = format!("{id}:{round}");
+                            worker.ok(&[
+                                b"MSET",
+                                b"pair-a",
+                                value.as_bytes(),
+                                b"pair-b",
+                                value.as_bytes(),
+                            ]);
+                        }
+                    })
+                })
+                .collect();
+            barrier.wait();
+            control.ok(&[b"fErrUmDb.CoMpAcT"]);
+            for worker in workers {
+                worker.join().unwrap();
+            }
+            let Frame::Array(pair) = control.call(&[b"MGET", b"pair-a", b"pair-b"]) else {
+                panic!("expected batch pair")
+            };
+            assert_eq!(pair[0], pair[1]);
+            Frame::Array(pair)
+        });
+        let stats = control.info(b"PERSISTENCE");
+        assert_eq!(metric(&stats, "ferrumdb_aof_compaction_count"), 1);
+        assert!(
+            metric(&stats, "ferrumdb_aof_compaction_before_bytes")
+                > metric(&stats, "ferrumdb_aof_compaction_after_bytes")
+        );
+        assert!(Server::bind_with_aof(cfg, aof.clone()).is_err());
+        control.ok(&[b"FERRUMDB.COMPACT"]);
+        let syncs = metric(&control.info(b"PERSISTENCE"), "ferrumdb_aof_sync_count");
+        control.ok(&[b"SET", b"post-compact", b"ok"]);
+        control.ok(&[b"SET", b"active-expiry", b"now", b"PX", b"50"]);
+        let limit = Instant::now() + LIMIT;
+        loop {
+            let stats = control.info(b"PERSISTENCE");
+            let active = metric(&control.info(b"STATS"), "ferrumdb_active_expirations");
+            if metric(&stats, "ferrumdb_aof_sync_count") > syncs
+                && active == 1
+                && metric(&stats, "ferrumdb_aof_unsynced_records") == 0
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "post-compaction maintenance stalled"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        first.finish();
+        let second = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+        let mut client = second.client();
+        assert_eq!(client.call(&[b"GET", b"counter"]), bulk(b"96"));
+        assert_eq!(client.call(&[b"MGET", b"pair-a", b"pair-b"]), expected);
+        assert_eq!(client.call(&[b"GET", b"post-compact"]), bulk(b"ok"));
+        client.int(&[b"PTTL", b"active-expiry"], -2);
+        assert_eq!(
+            metric(
+                &client.info(b"PERSISTENCE"),
+                "ferrumdb_aof_replayed_records"
+            ),
+            4
+        );
+        second.finish();
     }
 }

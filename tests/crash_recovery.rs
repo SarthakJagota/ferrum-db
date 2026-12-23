@@ -359,3 +359,49 @@ fn everysec_sync_progresses_during_traffic_and_graceful_shutdown() {
         second.shutdown();
     }
 }
+
+#[test]
+fn process_kill_after_compaction_and_append_recovers_acknowledged_batches_on_both_engines() {
+    for engine in ENGINES {
+        let fixture = Scratch::new();
+        let (first, addr) = start(&fixture, engine, "always", "strict", false).unwrap();
+        let mut client = Client::connect(addr);
+        for _ in 0..12 {
+            client.ok(&[b"MSET", b"left", b"one", b"right", b"two"]);
+        }
+        client.ok(&[b"FERRUMDB.COMPACT"]);
+        let stats = client.info(b"PERSISTENCE");
+        assert_eq!(metric(&stats, "ferrumdb_aof_current_file_records"), 1);
+        assert!(
+            metric(&stats, "ferrumdb_aof_compaction_after_bytes")
+                < metric(&stats, "ferrumdb_aof_compaction_before_bytes")
+        );
+        client.ok(&[b"MSET", b"post-a", b"\0\xff", b"post-b", b""]);
+        first.kill();
+        drop(client);
+
+        let (second, addr) = start(&fixture, engine, "always", "strict", false).unwrap();
+        let mut client = Client::connect(addr);
+        check_pair(&mut client, true);
+        assert_eq!(
+            client.call(&[b"MGET", b"post-a", b"post-b"]),
+            Frame::Array(vec![bulk(b"\0\xff"), bulk(b"")])
+        );
+        assert_eq!(
+            metric(
+                &client.info(b"PERSISTENCE"),
+                "ferrumdb_aof_replayed_records"
+            ),
+            2
+        );
+        second.kill();
+        drop(client);
+
+        let (again, addr) = start(&fixture, engine, "always", "strict", false).unwrap();
+        let mut client = Client::connect(addr);
+        check_pair(&mut client, true);
+        assert_eq!(client.call(&[b"GET", b"post-a"]), bulk(b"\0\xff"));
+        drop(client);
+        again.shutdown();
+    }
+}
