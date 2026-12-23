@@ -1,3 +1,4 @@
 /target/
 /examples/__pycache__/
 *.aof
+*.aof.tail-backup*

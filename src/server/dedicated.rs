@@ -1,5 +1,8 @@
 //! One bounded inbox per database, one reusable reply slot per worker.
-use super::{Frame, ServerState, maintenance::Schedule};
+use super::{
+    Frame, ServerState,
+    maintenance::{Schedule, Schedules},
+};
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
@@ -29,13 +32,14 @@ fn stopped() -> io::Error {
 fn run(
     inbox: Receiver<Message>,
     mut state: ServerState,
-    mut schedule: Option<Schedule>,
+    schedule: Option<Schedule>,
 ) -> io::Result<()> {
+    let mut schedules = Schedules::new(schedule, state.has_periodic_sync());
     loop {
-        let message = if let Some(schedule) = &schedule
+        let message = if let Some(wait) = schedules.remaining()
             && !state.runtime.lifecycle.draining()
         {
-            match inbox.recv_timeout(schedule.remaining()) {
+            match inbox.recv_timeout(wait) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -72,12 +76,8 @@ fn run(
             }
         }
         // A full inbox may never time out. Check the schedule after every message too.
-        if let Some(schedule) = &mut schedule
-            && schedule.remaining().is_zero()
-            && !state.runtime.lifecycle.draining()
-        {
-            state.expire_due(schedule.batch_size);
-            schedule.restart();
+        if !state.runtime.lifecycle.draining() {
+            schedules.run(&mut state);
         }
     }
     state.finish()

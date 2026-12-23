@@ -4,4 +4,4 @@ mod aof;
 pub(crate) mod codec;
 
 pub(crate) use aof::{Aof, PersistenceStats};
-pub use aof::{AofConfig, FsyncPolicy};
+pub use aof::{AofConfig, FsyncPolicy, RecoveryPolicy};

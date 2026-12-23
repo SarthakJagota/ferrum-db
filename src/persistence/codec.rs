@@ -1,4 +1,5 @@
 //! Version 1 frames contain a complete command or maintenance batch.
+use crate::protocol::Frame;
 use std::io::{self, Read};
 use std::num::NonZeroU64;
 
@@ -6,6 +7,55 @@ pub(super) const HEADER: &[u8; 12] = b"FERRUMAOF\0\x01\0";
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 const MAX_BULK: usize = crate::protocol::MAX_BULK_SIZE;
 const MAX_EFFECTS: u32 = 131_072;
+
+// Bound every possible effect of a request before it can touch the store.
+// Every touched key can first cause a lazy delete. Single-key writes can
+// then emit a maximum-sized value (including APPEND of an existing value).
+pub(crate) fn fits_request(request: &Frame) -> bool {
+    let Frame::Array(items) = request else {
+        return true;
+    };
+    let Some((Frame::BulkString(command), args)) = items.split_first() else {
+        return true;
+    };
+    let bulk_len = |arg: &Frame| match arg {
+        Frame::BulkString(bytes) => bytes.len(),
+        _ => 0,
+    };
+    let mut budget = MAX_PAYLOAD - 4;
+    let mut reserve = |bytes| {
+        if let Some(remaining) = budget.checked_sub(bytes) {
+            budget = remaining;
+            true
+        } else {
+            false
+        }
+    };
+    if command.eq_ignore_ascii_case(b"MSET") {
+        let (pairs, _) = args.as_chunks::<2>();
+        pairs.len() <= MAX_EFFECTS as usize / 2
+            && pairs.iter().all(|[key, value]| {
+                let (key, value) = (bulk_len(key), bulk_len(value));
+                key <= MAX_BULK && value <= MAX_BULK && reserve(22 + 2 * key + value)
+            })
+    } else if [b"DEL".as_slice(), b"EXISTS", b"MGET"]
+        .iter()
+        .any(|name| command.eq_ignore_ascii_case(name))
+    {
+        args.len() <= MAX_EFFECTS as usize
+            && args
+                .iter()
+                .map(bulk_len)
+                .all(|key| key <= MAX_BULK && reserve(5 + key))
+    } else {
+        // 4 bytes for the count, 5 for Delete and 17 for Put, plus
+        // two maximum-sized keys and one maximum-sized value.
+        args.first().is_none_or(|key| {
+            let key = bulk_len(key);
+            key <= MAX_BULK && reserve(22 + 2 * key + MAX_BULK)
+        })
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Effect<'a> {
@@ -101,27 +151,51 @@ pub(super) fn read_header(reader: &mut impl Read) -> io::Result<()> {
 // The caller knows the locked file's remaining length. Reject truncated and
 // oversized frames before allocating a payload buffer.
 pub(super) fn read_frame(reader: &mut impl Read, remaining: u64) -> io::Result<Vec<u8>> {
-    if remaining < 8 {
-        return Err(invalid("truncated AOF record"));
+    if remaining < 4 {
+        return Err(incomplete("truncated AOF record length prefix"));
     }
     let mut prefix = [0; 4];
-    reader.read_exact(&mut prefix)?;
+    read_known_bytes(reader, &mut prefix)?;
     let length = usize::try_from(u32::from_le_bytes(prefix))
         .map_err(|_| invalid("AOF record length out of range"))?;
     if !(9..=MAX_PAYLOAD).contains(&length) {
         return Err(invalid("invalid AOF record length"));
     }
-    if (length as u64) + 8 > remaining {
-        return Err(invalid("truncated AOF record payload or checksum"));
+    let payload_end = 4 + length;
+    if remaining < payload_end as u64 {
+        return Err(incomplete("truncated AOF record payload"));
     }
-    let mut wire = vec![0; length + 8];
+    let wire_len = ((payload_end + 4) as u64).min(remaining) as usize;
+    let mut wire = Vec::new();
+    wire.try_reserve_exact(wire_len).map_err(io::Error::other)?;
+    wire.resize(wire_len, 0);
     wire[..4].copy_from_slice(&prefix);
-    reader.read_exact(&mut wire[4..])?;
-    let expected = u32::from_le_bytes(wire[4 + length..].try_into().expect("checksum width"));
-    if crc32(&wire[..4 + length]) != expected {
+    read_known_bytes(reader, &mut wire[4..])?;
+    let checksum = crc32(&wire[..payload_end]).to_le_bytes();
+    if !checksum.starts_with(&wire[payload_end..]) {
         return Err(invalid("AOF record checksum mismatch"));
     }
+    if wire_len < payload_end + 4 {
+        // A complete payload should be structurally valid even when only
+        // some (or none) of its checksum made it to the filesystem.
+        decode(&wire[4..payload_end])?;
+        return Err(incomplete("truncated AOF record checksum"));
+    }
     Ok(wire)
+}
+
+fn incomplete(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, reason)
+}
+
+fn read_known_bytes(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<()> {
+    reader.read_exact(bytes).map_err(|error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            invalid("AOF file length changed during recovery")
+        } else {
+            error
+        }
+    })
 }
 
 fn take<'a>(input: &mut &'a [u8], size: usize) -> io::Result<&'a [u8]> {
@@ -158,7 +232,10 @@ pub(super) fn decode(mut payload: &[u8]) -> io::Result<Vec<Effect<'_>>> {
     if !(1..=MAX_EFFECTS).contains(&count) || u64::from(count) > (payload.len() / 5) as u64 {
         return Err(invalid("invalid AOF effect count"));
     }
-    let mut result = Vec::with_capacity(count as usize);
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(count as usize)
+        .map_err(io::Error::other)?;
     for _ in 0..count {
         let tag = take(&mut payload, 1)?[0];
         let key = take_bytes(&mut payload)?;

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use workers::Workers;
 
 use crate::command;
-use crate::persistence::{Aof, AofConfig};
+use crate::persistence::{Aof, AofConfig, FsyncPolicy, codec};
 use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
@@ -49,6 +49,10 @@ impl ServerState {
             return aof_error();
         }
         if self.aof.is_some() {
+            if !codec::fits_request(&request) {
+                self.runtime.completed(true);
+                return Frame::Error("ERR command exceeds append-only record limits".into());
+            }
             self.store.begin_effects();
         }
         let mut response =
@@ -87,6 +91,20 @@ impl ServerState {
             return false;
         }
         true
+    }
+
+    fn has_periodic_sync(&self) -> bool {
+        self.runtime.persistence.policy == Some(FsyncPolicy::Everysec)
+    }
+
+    fn periodic_sync(&mut self) {
+        if let Some(aof) = &mut self.aof {
+            let result = aof.periodic_sync();
+            self.runtime.persistence = aof.stats();
+            if result.is_err() {
+                self.runtime.lifecycle.shutdown();
+            }
+        }
     }
 
     fn finish(&mut self) -> io::Result<()> {
@@ -308,12 +326,11 @@ impl Database {
                     .as_ref()
                     .map(|_| Arc::new(AtomicBool::new(state.store.has_deadlines())));
                 state.has_deadlines = pending.clone();
+                let schedules = maintenance::Schedules::new(schedule, state.has_periodic_sync());
                 let state = Arc::new(Mutex::new(state));
-                let maintainer = schedule
-                    .zip(pending)
-                    .map(|(schedule, pending)| {
-                        maintenance::start(state.clone(), handle, pending, schedule)
-                    })
+                let maintainer = schedules
+                    .remaining()
+                    .map(|_| maintenance::start(state.clone(), handle, pending, schedules))
                     .transpose()?;
                 Self::Mutex { state, maintainer }
             }
@@ -348,7 +365,7 @@ impl Database {
                 if let Some(worker) = maintainer {
                     worker
                         .join()
-                        .map_err(|_| io::Error::other("expiration worker panicked"))??;
+                        .map_err(|_| io::Error::other("maintenance worker panicked"))??;
                 }
                 lock_state(&state)?.finish()
             }

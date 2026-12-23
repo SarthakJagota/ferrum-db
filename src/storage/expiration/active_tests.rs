@@ -17,10 +17,12 @@ fn replay_filters_final_deadlines_once_and_fails_safely_without_a_clock() {
         ])
         .unwrap();
     assert_eq!(store.stats().expiration_index_entries, 2);
-    assert_eq!(store.finish_recovery(), Err(TimeError::Overflow));
+    assert_eq!(store.recovery_time(), Err(TimeError::Overflow));
     assert_eq!(store.len(), 3);
     now.store(10, Relaxed);
-    store.finish_recovery().unwrap();
+    let recovery_time = store.recovery_time().unwrap().unwrap();
+    assert_eq!(store.recovery_expiration_batch(recovery_time).0, 1);
+    store.reset_recovery_events();
     assert_eq!(now.load(Relaxed), 11);
     let stats = store.stats();
     assert_eq!(stats.key_count, 2);

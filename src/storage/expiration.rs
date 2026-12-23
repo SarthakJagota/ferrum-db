@@ -388,12 +388,25 @@ impl Store {
 
     pub(crate) fn replay_effects(&mut self, effects: Vec<Effect<'_>>) -> std::io::Result<()> {
         assert!(self.effects.is_none());
+        let copy = |bytes: &[u8]| {
+            let mut owned = Vec::new();
+            owned.try_reserve_exact(bytes.len())?;
+            owned.extend_from_slice(bytes);
+            Ok::<_, std::collections::TryReserveError>(owned)
+        };
         for effect in effects {
             match effect {
                 Effect::Put(key, value, deadline) => {
+                    let key = copy(key).map_err(std::io::Error::other)?;
+                    let value = copy(value).map_err(std::io::Error::other)?;
+                    if self.entries.len() == self.entries.capacity()
+                        && !self.entries.contains_key(&key)
+                    {
+                        self.entries.try_reserve(1).map_err(std::io::Error::other)?;
+                    }
                     write_entry(
-                        self.entries.entry(key.to_vec()),
-                        Value::String(value.to_vec()),
+                        self.entries.entry(key),
+                        Value::String(value),
                         deadline,
                         &mut self.accounting,
                         &mut self.deadlines,
@@ -417,13 +430,18 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn finish_recovery(&mut self) -> Result<(), TimeError> {
-        if self.has_deadlines() {
-            let now = self.clock.now()?;
-            self.expire_due_at(now, usize::MAX);
-        }
+    pub(crate) fn recovery_time(&self) -> Result<Option<u64>, TimeError> {
+        self.has_deadlines().then(|| self.clock.now()).transpose()
+    }
+
+    pub(crate) fn recovery_expiration_batch(&mut self, now: u64) -> (usize, Batch) {
+        self.begin_effects();
+        let removed = self.expire_due_at(now, usize::MAX);
+        (removed, self.end_effects())
+    }
+
+    pub(crate) fn reset_recovery_events(&mut self) {
         self.accounting.reset_recovery_events();
-        Ok(())
     }
 }
 

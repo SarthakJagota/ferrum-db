@@ -244,14 +244,27 @@ fn render(
         )?;
         write!(
             out,
-            "ferrumdb_aof_fsync_policy:{}\r\n",
-            stats.policy.map_or("disabled", |policy| policy.name())
+            "ferrumdb_aof_fsync_policy:{}\r\nferrumdb_aof_last_sync_status:{}\r\n",
+            stats.policy.map_or("disabled", |policy| policy.name()),
+            if stats.sync_errors != 0 {
+                "err"
+            } else if stats.sync_count != 0 {
+                "ok"
+            } else {
+                "n/a"
+            }
         )?;
         for (name, count) in [
             ("records_written", stats.records_written),
             ("write_errors", stats.write_errors),
+            ("sync_count", stats.sync_count),
             ("sync_errors", stats.sync_errors),
+            ("sync_micros_total", stats.sync_micros),
+            ("unsynced_records", stats.unsynced_records),
             ("replayed_records", stats.replayed_records),
+            ("repaired_bytes", stats.repaired_bytes),
+            ("recovery_expirations", stats.recovery_expirations),
+            ("recovery_records", stats.recovery_records),
         ] {
             write!(out, "ferrumdb_aof_{name}:{count}\r\n")?;
         }

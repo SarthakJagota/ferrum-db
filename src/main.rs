@@ -1,4 +1,4 @@
-use ferrumdb::persistence::{AofConfig, FsyncPolicy};
+use ferrumdb::persistence::{AofConfig, FsyncPolicy, RecoveryPolicy};
 use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
 use std::collections::HashSet;
 use std::env;
@@ -18,7 +18,8 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --expiry-batch-size COUNT Maximum removals per cycle, 1..=65536 (default 128)
   --appendonly yes|no     Enable append-only persistence (default no)
   --aof-file PATH         Journal path (default ferrumdb.aof in working directory)
-  --appendfsync always|no Sync each journal record or only at shutdown (default always)
+  --appendfsync always|everysec|no File synchronization policy (default always)
+  --aof-recovery strict|truncate-tail Startup recovery policy (default strict)
   --interactive           Read shutdown or quit from local stdin
   --version               Print the version and exit
   --help                  Print this help and exit";
@@ -39,6 +40,7 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
     let mut appendonly = false;
     let mut aof_path = None;
     let mut fsync = None;
+    let mut recovery = None;
     while let Some(flag) = args.next() {
         let flag = flag.into_string().map_err(|_| "invalid option encoding")?;
         if !seen.insert(flag.clone()) {
@@ -77,7 +79,8 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             | "--expiry-interval-ms"
             | "--expiry-batch-size"
             | "--appendonly"
-            | "--appendfsync" => {}
+            | "--appendfsync"
+            | "--aof-recovery" => {}
             _ => return Err(format!("unknown option {flag}")),
         }
         let value = args
@@ -101,8 +104,16 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             "--appendfsync" => {
                 fsync = Some(match value.as_str() {
                     "always" => FsyncPolicy::Always,
+                    "everysec" => FsyncPolicy::Everysec,
                     "no" => FsyncPolicy::No,
-                    _ => return Err("--appendfsync requires always or no".into()),
+                    _ => return Err("--appendfsync requires always, everysec, or no".into()),
+                })
+            }
+            "--aof-recovery" => {
+                recovery = Some(match value.as_str() {
+                    "strict" => RecoveryPolicy::Strict,
+                    "truncate-tail" => RecoveryPolicy::TruncateTail,
+                    _ => return Err("--aof-recovery requires strict or truncate-tail".into()),
                 })
             }
             "--port" => config
@@ -156,12 +167,15 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
         return Err("--queue-capacity requires --engine dedicated".into());
     }
     config.validate().map_err(|e| e.to_string())?;
-    if !appendonly && (aof_path.is_some() || fsync.is_some()) {
-        return Err("--aof-file and --appendfsync require --appendonly yes".into());
+    if !appendonly && (aof_path.is_some() || fsync.is_some() || recovery.is_some()) {
+        return Err(
+            "--aof-file, --appendfsync, and --aof-recovery require --appendonly yes".into(),
+        );
     }
     let aof = appendonly.then(|| AofConfig {
         path: aof_path.unwrap_or_else(|| "ferrumdb.aof".into()),
         policy: fsync.unwrap_or_default(),
+        recovery: recovery.unwrap_or_default(),
     });
     Ok(Action::Serve(config, interactive, aof))
 }
@@ -343,6 +357,17 @@ mod tests {
     }
 
     #[test]
+    fn everysec_and_tail_repair_can_be_selected_independently() {
+        let Action::Serve(_, _, Some(options)) =
+            action("--appendonly yes --appendfsync everysec --aof-recovery truncate-tail").unwrap()
+        else {
+            panic!("expected AOF configuration")
+        };
+        assert_eq!(options.policy, FsyncPolicy::Everysec);
+        assert_eq!(options.recovery, RecoveryPolicy::TruncateTail);
+    }
+
+    #[test]
     fn aof_options_are_opt_in_and_validate_policy_and_path() {
         assert!(matches!(action("").unwrap(), Action::Serve(_, _, None)));
         let Action::Serve(_, _, Some(defaults)) = action("--appendonly yes").unwrap() else {
@@ -350,6 +375,7 @@ mod tests {
         };
         assert_eq!(defaults.path, std::path::Path::new("ferrumdb.aof"));
         assert_eq!(defaults.policy, FsyncPolicy::Always);
+        assert_eq!(defaults.recovery, RecoveryPolicy::Strict);
         let Action::Serve(_, _, Some(options)) =
             action("--appendfsync no --aof-file data.aof --appendonly yes").unwrap()
         else {
@@ -364,7 +390,10 @@ mod tests {
             "--appendonly no --aof-file sample.aof",
             "--appendonly yes --aof-file",
             "--appendonly yes --aof-file --interactive",
-            "--appendonly yes --appendfsync everysec",
+            "--appendonly yes --appendfsync sometimes",
+            "--appendonly yes --aof-recovery salvage",
+            "--aof-recovery truncate-tail",
+            "--appendonly yes --aof-recovery strict --aof-recovery truncate-tail",
             "--appendonly yes --appendonly no",
         ] {
             assert!(action(bad).is_err(), "{bad}");
