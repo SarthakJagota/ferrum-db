@@ -1047,7 +1047,7 @@ fn info_protocol_errors_count_bad_and_truncated_frames_only_once() {
         assert_eq!(metric(&body, "ferrumdb_command_errors"), 0);
         assert_eq!(metric(&body, "ferrumdb_protocol_errors"), 3);
         assert_eq!(metric(&body, "ferrumdb_dataset_bytes"), 0);
-        assert!(body.ends_with("# Keyspace\r\n"));
+        assert!(body.contains("# Keyspace\r\n\r\n# Persistence\r\n"));
         exchange(&mut good, PING, PONG);
     });
 }
@@ -1087,11 +1087,18 @@ fn info_bulk_boundaries_and_memory_follow_binary_mutations() {
             let headings: Vec<_> = all.lines().filter(|l| l.starts_with('#')).collect();
             assert_eq!(
                 headings,
-                ["# Server", "# Clients", "# Memory", "# Stats", "# Keyspace"]
+                [
+                    "# Server",
+                    "# Clients",
+                    "# Memory",
+                    "# Stats",
+                    "# Keyspace",
+                    "# Persistence"
+                ]
             );
             assert_eq!(metric(&all, "ferrumdb_dataset_bytes"), 6);
             assert_eq!(metric(&all, "ferrumdb_successful_mutations"), 1);
-            assert!(all.ends_with("db0:keys=1,expires=0,avg_ttl=0\r\n"));
+            assert!(all.contains("db0:keys=1,expires=0,avg_ttl=0\r\n\r\n# Persistence\r\n"));
         }
         exchange(&mut client, &request(&[b"GET", key]), b"$4\r\na\0\r\n\r\n");
         exchange(&mut client, &request(&[b"DEL", key]), b":1\r\n");
