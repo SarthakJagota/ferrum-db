@@ -20,17 +20,25 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 LIMIT = 10
 
 
-@contextmanager
-def server(engine, directory, policy):
+def server_args(engine, directory, policy, recovery, expiry_interval=None):
     binary = TARGET / "release" / ("ferrumdb.exe" if os.name == "nt" else "ferrumdb")
     if not binary.is_file():
         raise RuntimeError("Build FerrumDB first with cargo build --release")
     args = [binary, "--port", "0", "--engine", engine, "--interactive"]
     if engine == "dedicated":
         args += ["--queue-capacity", "1"]
+    if expiry_interval is not None:
+        args += ["--expiry-interval-ms", str(expiry_interval)]
     if policy != "disabled":
-        args += ["--appendonly", "yes", "--aof-file", directory / "restart.aof", "--appendfsync", policy]
+        args += ["--appendonly", "yes", "--aof-file", directory / "restart.aof",
+                 "--appendfsync", policy, "--aof-recovery", recovery]
 
+    return args
+
+
+@contextmanager
+def server(engine, directory, policy, *, recovery="strict", crash=False, expiry_interval=None):
+    args = server_args(engine, directory, policy, recovery, expiry_interval)
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           cwd=directory, text=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
@@ -48,6 +56,10 @@ def server(engine, directory, policy):
             if not banner.startswith("FerrumDB v") or not address.startswith(prefix):
                 raise RuntimeError(f"unexpected startup {banner!r}, {address!r}")
             yield ("127.0.0.1", int(address.removeprefix(prefix)))
+            if crash:
+                child.kill()
+                child.wait(timeout=LIMIT)
+                return
             child.stdin.write("shutdown\n")
             child.stdin.flush()
             code = child.wait(timeout=LIMIT)
