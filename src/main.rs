@@ -1,4 +1,4 @@
-use ferrumdb::persistence::{AofConfig, FsyncPolicy, RecoveryPolicy};
+use ferrumdb::persistence::{AofConfig, FsyncPolicy, PersistenceConfig, RecoveryPolicy};
 use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
 use std::collections::HashSet;
 use std::env;
@@ -20,6 +20,8 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --aof-file PATH         Journal path (default ferrumdb.aof in working directory)
   --appendfsync always|everysec|no File synchronization policy (default always)
   --aof-recovery strict|truncate-tail Startup recovery policy (default strict)
+  --snapshot-file PATH    Enable SAVE to this filesystem path
+  --restore-snapshot PATH Restore a snapshot explicitly before serving
   --interactive           Read shutdown or quit from local stdin
   --version               Print the version and exit
   --help                  Print this help and exit";
@@ -28,7 +30,7 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
 enum Action {
     Version,
     Help,
-    Serve(ServerConfig, bool, Option<AofConfig>),
+    Serve(Box<ServerConfig>, bool, PersistenceConfig),
 }
 
 fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, String> {
@@ -41,6 +43,7 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
     let mut aof_path = None;
     let mut fsync = None;
     let mut recovery = None;
+    let mut persistence = PersistenceConfig::default();
     while let Some(flag) = args.next() {
         let flag = flag.into_string().map_err(|_| "invalid option encoding")?;
         if !seen.insert(flag.clone()) {
@@ -61,12 +64,17 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                 interactive = true;
                 continue;
             }
-            "--aof-file" => {
+            "--aof-file" | "--snapshot-file" | "--restore-snapshot" => {
                 let path = args
                     .next()
                     .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with("--"))
-                    .ok_or("missing or invalid AOF path")?;
-                aof_path = Some(path.into());
+                    .ok_or_else(|| format!("missing or invalid path for {flag}"))?;
+                let path = Some(path.into());
+                match flag.as_str() {
+                    "--aof-file" => aof_path = path,
+                    "--snapshot-file" => persistence.snapshot_file = path,
+                    _ => persistence.restore_snapshot = path,
+                }
                 continue;
             }
             "--port"
@@ -172,12 +180,12 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             "--aof-file, --appendfsync, and --aof-recovery require --appendonly yes".into(),
         );
     }
-    let aof = appendonly.then(|| AofConfig {
+    persistence.aof = appendonly.then(|| AofConfig {
         path: aof_path.unwrap_or_else(|| "ferrumdb.aof".into()),
         policy: fsync.unwrap_or_default(),
         recovery: recovery.unwrap_or_default(),
     });
-    Ok(Action::Serve(config, interactive, aof))
+    Ok(Action::Serve(Box::new(config), interactive, persistence))
 }
 
 fn terminal(handle: ShutdownHandle) {
@@ -192,11 +200,8 @@ fn terminal(handle: ShutdownHandle) {
     handle.shutdown();
 }
 
-fn run(config: ServerConfig, interactive: bool, aof: Option<AofConfig>) -> io::Result<()> {
-    let server = match aof {
-        Some(aof) => Server::bind_with_aof(config, aof)?,
-        None => Server::bind(config)?,
-    };
+fn run(config: ServerConfig, interactive: bool, persistence: PersistenceConfig) -> io::Result<()> {
+    let server = Server::bind_with_persistence(config, persistence)?;
     println!("Listening on {}", server.local_addr()?);
     if interactive {
         let handle = server.shutdown_handle();
@@ -249,8 +254,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     println!("FerrumDB v{}", env!("CARGO_PKG_VERSION"));
-    if let Action::Serve(config, interactive, aof) = action
-        && let Err(error) = run(config, interactive, aof)
+    if let Action::Serve(config, interactive, persistence) = action
+        && let Err(error) = run(*config, interactive, persistence)
     {
         eprintln!("Server error: {error}");
         return ExitCode::FAILURE;
@@ -358,8 +363,13 @@ mod tests {
 
     #[test]
     fn everysec_and_tail_repair_can_be_selected_independently() {
-        let Action::Serve(_, _, Some(options)) =
-            action("--appendonly yes --appendfsync everysec --aof-recovery truncate-tail").unwrap()
+        let Action::Serve(
+            _,
+            _,
+            PersistenceConfig {
+                aof: Some(options), ..
+            },
+        ) = action("--appendonly yes --appendfsync everysec --aof-recovery truncate-tail").unwrap()
         else {
             panic!("expected AOF configuration")
         };
@@ -369,15 +379,31 @@ mod tests {
 
     #[test]
     fn aof_options_are_opt_in_and_validate_policy_and_path() {
-        assert!(matches!(action("").unwrap(), Action::Serve(_, _, None)));
-        let Action::Serve(_, _, Some(defaults)) = action("--appendonly yes").unwrap() else {
+        assert!(matches!(
+            action("").unwrap(),
+            Action::Serve(_, _, PersistenceConfig { aof: None, .. })
+        ));
+        let Action::Serve(
+            _,
+            _,
+            PersistenceConfig {
+                aof: Some(defaults),
+                ..
+            },
+        ) = action("--appendonly yes").unwrap()
+        else {
             panic!("expected AOF configuration");
         };
         assert_eq!(defaults.path, std::path::Path::new("ferrumdb.aof"));
         assert_eq!(defaults.policy, FsyncPolicy::Always);
         assert_eq!(defaults.recovery, RecoveryPolicy::Strict);
-        let Action::Serve(_, _, Some(options)) =
-            action("--appendfsync no --aof-file data.aof --appendonly yes").unwrap()
+        let Action::Serve(
+            _,
+            _,
+            PersistenceConfig {
+                aof: Some(options), ..
+            },
+        ) = action("--appendfsync no --aof-file data.aof --appendonly yes").unwrap()
         else {
             panic!("expected AOF configuration")
         };
@@ -395,6 +421,31 @@ mod tests {
             "--aof-recovery truncate-tail",
             "--appendonly yes --aof-recovery strict --aof-recovery truncate-tail",
             "--appendonly yes --appendonly no",
+        ] {
+            assert!(action(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn snapshot_paths_are_independent_and_do_not_enable_aof() {
+        let Action::Serve(_, _, persistence) =
+            action("--restore-snapshot input.snap --snapshot-file output.snap").unwrap()
+        else {
+            panic!("expected server configuration")
+        };
+        assert_eq!(
+            persistence.restore_snapshot.unwrap(),
+            std::path::Path::new("input.snap")
+        );
+        assert_eq!(
+            persistence.snapshot_file.unwrap(),
+            std::path::Path::new("output.snap")
+        );
+        assert!(persistence.aof.is_none());
+        for bad in [
+            "--snapshot-file",
+            "--restore-snapshot --interactive",
+            "--snapshot-file a.snap --snapshot-file b.snap",
         ] {
             assert!(action(bad).is_err(), "{bad}");
         }

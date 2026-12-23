@@ -388,31 +388,9 @@ impl Store {
 
     pub(crate) fn replay_effects(&mut self, effects: Vec<Effect<'_>>) -> std::io::Result<()> {
         assert!(self.effects.is_none());
-        let copy = |bytes: &[u8]| {
-            let mut owned = Vec::new();
-            owned.try_reserve_exact(bytes.len())?;
-            owned.extend_from_slice(bytes);
-            Ok::<_, std::collections::TryReserveError>(owned)
-        };
         for effect in effects {
             match effect {
-                Effect::Put(key, value, deadline) => {
-                    let key = copy(key).map_err(std::io::Error::other)?;
-                    let value = copy(value).map_err(std::io::Error::other)?;
-                    if self.entries.len() == self.entries.capacity()
-                        && !self.entries.contains_key(&key)
-                    {
-                        self.entries.try_reserve(1).map_err(std::io::Error::other)?;
-                    }
-                    write_entry(
-                        self.entries.entry(key),
-                        Value::String(value),
-                        deadline,
-                        &mut self.accounting,
-                        &mut self.deadlines,
-                        &mut self.effects,
-                    );
-                }
+                Effect::Put(key, value, deadline) => self.replay_put(key, value, deadline)?,
                 Effect::Delete(key) => {
                     self.reclaim(key, Removal::Explicit);
                 }
@@ -428,6 +406,80 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn replay_snapshot_effects(
+        &mut self,
+        effects: Vec<Effect<'_>>,
+    ) -> std::io::Result<()> {
+        for effect in effects {
+            let Effect::Put(key, value, deadline) = effect else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "snapshot expects Put effects",
+                ));
+            };
+            if self.entries.contains_key(key) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "duplicate snapshot key",
+                ));
+            }
+            self.replay_put(key, value, deadline)?;
+        }
+        Ok(())
+    }
+
+    fn replay_put(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        deadline: Option<NonZeroU64>,
+    ) -> std::io::Result<()> {
+        let copy = |bytes: &[u8]| {
+            let mut owned = Vec::new();
+            owned
+                .try_reserve_exact(bytes.len())
+                .map_err(std::io::Error::other)?;
+            owned.extend_from_slice(bytes);
+            Ok::<_, std::io::Error>(owned)
+        };
+        let key = copy(key)?;
+        let value = copy(value)?;
+        if self.entries.len() == self.entries.capacity() && !self.entries.contains_key(&key) {
+            self.entries.try_reserve(1).map_err(std::io::Error::other)?;
+        }
+        write_entry(
+            self.entries.entry(key),
+            Value::String(value),
+            deadline,
+            &mut self.accounting,
+            &mut self.deadlines,
+            &mut self.effects,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn live_entries(
+        &self,
+        now: Option<u64>,
+    ) -> impl Iterator<Item = (&[u8], &[u8], Option<NonZeroU64>)> {
+        self.entries.iter().filter_map(move |(key, entry)| {
+            if now.is_some_and(|time| entry.due(time)) {
+                return None;
+            }
+            let Value::String(value) = &entry.value;
+            Some((key.as_slice(), value.as_slice(), entry.expires_at))
+        })
+    }
+
+    // The published image already omits these keys. Drop the same entries
+    // from memory before allowing a command to log a new effect.
+    pub(crate) fn discard_image_expirations(&mut self, now: Option<u64>) {
+        debug_assert!(self.effects.is_none());
+        if let Some(time) = now {
+            self.expire_due_at(time, usize::MAX);
+        }
     }
 
     pub(crate) fn recovery_time(&self) -> Result<Option<u64>, TimeError> {

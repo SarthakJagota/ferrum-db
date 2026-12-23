@@ -2,3 +2,6 @@
 /examples/__pycache__/
 *.aof
 *.aof.tail-backup*
+*.snap
+*.ferrumdb-lock
+*.ferrumdb-tmp-*

@@ -1,4 +1,5 @@
 use super::codec::{self, Batch};
+use super::{OperationStats, files, image_time};
 use crate::storage::Store;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -50,16 +51,21 @@ pub(crate) struct PersistenceStats {
     pub policy: Option<FsyncPolicy>,
     pub size: u64,
     pub records_written: u64,
+    pub current_file_records: u64,
     pub write_errors: u64,
     pub sync_count: u64,
+    pub last_sync_ok: Option<bool>,
     pub sync_errors: u64,
     pub sync_micros: u64,
     pub unsynced_records: u64,
     pub replayed_records: u64,
+    pub replay_micros: u64,
     pub repaired_bytes: u64,
     pub recovery_expirations: u64,
     pub recovery_records: u64,
     pub failed: bool,
+    pub compaction: OperationStats,
+    pub compaction_before_bytes: u64,
 }
 
 pub(crate) trait JournalFile: Write {
@@ -72,8 +78,14 @@ impl JournalFile for File {
     }
 }
 
+struct JournalPath {
+    path: PathBuf,
+    _lock: File,
+}
+
 pub(crate) struct Aof<F = File> {
     file: F,
+    journal: Option<JournalPath>,
     stats: PersistenceStats,
     failure: Option<String>,
     #[cfg(test)]
@@ -101,18 +113,18 @@ impl Aof<File> {
     }
 
     fn open_file(config: &AofConfig, mut store: Store) -> io::Result<(Self, Store)> {
+        let journal = Self::lock_journal(&config.path)?;
         // Read/write access permits truncation under the same lock used for replay.
         let mut options = OpenOptions::new();
         options.read(true).write(true);
-        let (mut file, created) = match options.clone().create_new(true).open(&config.path) {
+        let (mut file, created) = match options.clone().create_new(true).open(&journal.path) {
             Ok(file) => (file, true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                (options.open(&config.path)?, false)
+                (options.open(&journal.path)?, false)
             }
             Err(error) => return Err(error),
         };
-        file.try_lock().map_err(|error| {
-            let error = io::Error::from(error);
+        files::lock_file(&file).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("cannot obtain exclusive journal lock: {error}"),
@@ -126,6 +138,7 @@ impl Aof<File> {
         if created {
             file.write_all(codec::HEADER)?;
             let mut aof = Self::new(file, config.policy);
+            aof.journal = Some(journal);
             aof.stats.size = codec::HEADER.len() as u64;
             if config.policy == FsyncPolicy::Always {
                 aof.sync()?;
@@ -133,8 +146,10 @@ impl Aof<File> {
             return Ok((aof, store));
         }
 
+        let replay_began = Instant::now();
         let (offset, replayed_records) =
             replay_prefix(&mut file, &mut store, original_size, config.recovery)?;
+        let replay_micros = u64::try_from(replay_began.elapsed().as_micros()).unwrap_or(u64::MAX);
         // A failed clock read must leave the journal untouched, including its tail.
         let recovery_time = store.recovery_time().map_err(|error| {
             io::Error::other(format!("clock unavailable during AOF recovery: {error:?}"))
@@ -145,7 +160,7 @@ impl Aof<File> {
             repair_tail(
                 &mut file,
                 offset,
-                |file| backup_journal(file, &config.path, original_size),
+                |file| backup_journal(file, &journal.path, original_size),
                 File::set_len,
             )?;
         }
@@ -153,6 +168,9 @@ impl Aof<File> {
         let mut aof = Self::new(file, config.policy);
         aof.stats.size = offset;
         aof.stats.replayed_records = replayed_records;
+        aof.stats.replay_micros = replay_micros;
+        aof.stats.current_file_records = replayed_records;
+        aof.journal = Some(journal);
         aof.stats.repaired_bytes = repaired_bytes;
         if repaired_bytes != 0 {
             aof.sync()?;
@@ -162,6 +180,86 @@ impl Aof<File> {
         }
         store.reset_recovery_events();
         Ok((aof, store))
+    }
+
+    fn lock_journal(path: &Path) -> io::Result<JournalPath> {
+        let path = files::resolved_path(path)?;
+        let lock = files::lock_path(&path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot obtain exclusive journal sidecar lock: {error}"),
+            )
+        })?;
+        Ok(JournalPath { path, _lock: lock })
+    }
+
+    pub(crate) fn seed(config: &AofConfig, store: &mut Store) -> io::Result<Self> {
+        let journal = Self::lock_journal(&config.path)?;
+        if files::existing_file(&journal.path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "snapshot restore with AOF requires a new journal path",
+            ));
+        }
+        let now = image_time(store)?;
+        let (staged, mut file) = files::StagedFile::create(&journal.path)?;
+        files::lock_file(&file)?;
+        let image = codec::write_image(&mut file, codec::HEADER, store, now)?;
+        let mut aof = Self::new(file, config.policy);
+        aof.sync()?;
+        staged.install_new(&journal.path)?;
+        drop(staged);
+        files::sync_parent(&journal.path)?;
+        aof.stats.size = image.bytes;
+        aof.stats.current_file_records = image.frames;
+        aof.journal = Some(journal);
+        store.discard_image_expirations(now);
+        store.reset_recovery_events();
+        Ok(aof)
+    }
+
+    pub(crate) fn compact(&mut self, store: &mut Store) -> io::Result<u64> {
+        self.compact_with(
+            store,
+            sync_file,
+            |from, to| std::fs::rename(from, to),
+            files::sync_parent,
+        )
+    }
+
+    fn compact_with(
+        &mut self,
+        store: &mut Store,
+        sync: impl FnOnce(&mut File) -> io::Result<()>,
+        rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let began = Instant::now();
+        self.stats.compaction_before_bytes = self.stats.size;
+        let result = (|| {
+            self.check_health()?;
+            let path = &self.journal.as_ref().expect("open journal has a path").path;
+            let now = image_time(store)?;
+            let (mut staged, mut replacement) = files::StagedFile::create(path)?;
+            files::lock_file(&replacement)?;
+            let image = codec::write_image(&mut replacement, codec::HEADER, store, now)?;
+            let sync_began = Instant::now();
+            let result = sync(&mut replacement);
+            self.stats.record_sync(sync_began, &result);
+            result?;
+            // Both file identities are locked at the switch. Transfer the
+            // already-positioned handle immediately after successful rename.
+            staged.replace_with(path, rename)?;
+            self.file = replacement;
+            self.stats.size = image.bytes;
+            self.stats.current_file_records = image.frames;
+            self.stats.unsynced_records = 0;
+            sync_parent(path).map_err(|error| self.fail("publish compacted", error))?;
+            store.discard_image_expirations(now);
+            Ok(image.bytes)
+        })();
+        self.stats.compaction.finish(began, &result);
+        result
     }
 }
 
@@ -260,6 +358,7 @@ impl<F: JournalFile> Aof<F> {
     fn new(file: F, policy: FsyncPolicy) -> Self {
         Self {
             file,
+            journal: None,
             stats: PersistenceStats {
                 policy: Some(policy),
                 ..PersistenceStats::default()
@@ -303,6 +402,7 @@ impl<F: JournalFile> Aof<F> {
             }
             .write_all(&frame)?;
             self.stats.records_written = self.stats.records_written.saturating_add(1);
+            self.stats.current_file_records = self.stats.current_file_records.saturating_add(1);
             self.stats.unsynced_records = self.stats.unsynced_records.saturating_add(1);
             Ok(true)
         });
@@ -345,13 +445,8 @@ impl<F: JournalFile> Aof<F> {
             }
             self.file.sync()
         });
-        let micros = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
-        self.stats.sync_micros = self.stats.sync_micros.saturating_add(micros);
-        if let Err(error) = result {
-            self.stats.sync_errors = self.stats.sync_errors.saturating_add(1);
-            return Err(self.fail("synchronize", error));
-        }
-        self.stats.sync_count = self.stats.sync_count.saturating_add(1);
+        self.stats.record_sync(began, &result);
+        result.map_err(|error| self.fail("synchronize", error))?;
         self.stats.unsynced_records = 0;
         Ok(())
     }
@@ -361,6 +456,24 @@ impl<F: JournalFile> Aof<F> {
         self.stats.failed = true;
         self.failure = Some(message.clone());
         io::Error::new(error.kind(), message)
+    }
+}
+
+fn sync_file(file: &mut File) -> io::Result<()> {
+    file.flush()?;
+    file.sync_all()
+}
+
+impl PersistenceStats {
+    fn record_sync(&mut self, began: Instant, result: &io::Result<()>) {
+        let micros = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.sync_micros = self.sync_micros.saturating_add(micros);
+        self.last_sync_ok = Some(result.is_ok());
+        if result.is_ok() {
+            self.sync_count = self.sync_count.saturating_add(1);
+        } else {
+            self.sync_errors = self.sync_errors.saturating_add(1);
+        }
     }
 }
 

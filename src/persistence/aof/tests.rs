@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod compaction;
+
 struct Scratch(PathBuf);
 
 impl Scratch {

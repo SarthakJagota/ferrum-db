@@ -2,6 +2,7 @@ use crate::lifecycle::Close;
 pub use crate::lifecycle::{ClientStats, Phase, ShutdownHandle};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 use workers::Workers;
 
 use crate::command;
-use crate::persistence::{Aof, AofConfig, FsyncPolicy, codec};
+use crate::persistence::{Aof, AofConfig, FsyncPolicy, PersistenceConfig, codec, snapshot};
 use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
 use crate::storage::Store;
@@ -27,6 +28,7 @@ mod workers;
 struct ServerState {
     store: Store,
     aof: Option<Aof>,
+    snapshot_file: Option<PathBuf>,
     runtime: Runtime,
     // Optional hint used only by the mutex maintenance worker.
     has_deadlines: Option<Arc<AtomicBool>>,
@@ -37,6 +39,7 @@ impl ServerState {
         Self {
             store: Store::new(),
             aof: None,
+            snapshot_file: None,
             runtime: Runtime::new(handle),
             has_deadlines: None,
         }
@@ -47,6 +50,11 @@ impl ServerState {
         // roll back this command or change how it was counted.
         if self.runtime.persistence.failed {
             return aof_error();
+        }
+        if let Some(response) = self.persistence_command(&request) {
+            self.runtime.completed(matches!(response, Frame::Error(_)));
+            self.publish_deadlines();
+            return response;
         }
         if self.aof.is_some() {
             if !codec::fits_request(&request) {
@@ -63,6 +71,54 @@ impl ServerState {
         self.publish_deadlines();
         self.runtime.completed(matches!(response, Frame::Error(_)));
         response
+    }
+
+    fn persistence_command(&mut self, request: &Frame) -> Option<Frame> {
+        let Frame::Array(parts) = request else {
+            return None;
+        };
+        let Some((Frame::BulkString(name), args)) = parts.split_first() else {
+            return None;
+        };
+        let snapshot = name.eq_ignore_ascii_case(b"SAVE");
+        if !snapshot && !name.eq_ignore_ascii_case(b"FERRUMDB.COMPACT") {
+            return None;
+        }
+        let name = if snapshot { "save" } else { "ferrumdb.compact" };
+        if !args.is_empty() {
+            return Some(Frame::Error(format!(
+                "ERR wrong number of arguments for '{name}' command"
+            )));
+        }
+        let result = if snapshot {
+            let Some(path) = &self.snapshot_file else {
+                return Some(Frame::Error("ERR SAVE requires --snapshot-file".into()));
+            };
+            let began = Instant::now();
+            let result = snapshot::save(path, &self.store);
+            self.runtime.snapshots.finish(began, &result);
+            result
+        } else {
+            let Some(aof) = &mut self.aof else {
+                return Some(Frame::Error(
+                    "ERR FERRUMDB.COMPACT requires append-only persistence".into(),
+                ));
+            };
+            let result = aof.compact(&mut self.store);
+            self.runtime.persistence = aof.stats();
+            if self.runtime.persistence.failed {
+                self.runtime.lifecycle.shutdown();
+                return Some(aof_error());
+            }
+            result
+        };
+        Some(match result {
+            Ok(_) => Frame::SimpleString("OK".into()),
+            Err(error) => Frame::Error(format!(
+                "ERR {name} failed: {}",
+                error.to_string().replace(['\r', '\n'], " ")
+            )),
+        })
     }
 
     fn expire_due(&mut self, batch_size: usize) {
@@ -248,11 +304,43 @@ impl Server {
 
     /// Bind a server and recover a locked append-only file before serving.
     pub fn bind_with_aof(config: ServerConfig, aof: AofConfig) -> io::Result<Self> {
+        Self::bind_with_persistence(
+            config,
+            PersistenceConfig {
+                aof: Some(aof),
+                ..PersistenceConfig::default()
+            },
+        )
+    }
+
+    /// Bind and fully recover any configured persistence before serving.
+    pub fn bind_with_persistence(
+        config: ServerConfig,
+        persistence: PersistenceConfig,
+    ) -> io::Result<Self> {
         let mut server = Self::bind(config)?;
-        let (aof, store) = Aof::open(aof)?;
-        server.state.runtime.persistence = aof.stats();
-        server.state.aof = Some(aof);
-        server.state.store = store;
+        server.state.snapshot_file = persistence.snapshot_file;
+        match (persistence.restore_snapshot, persistence.aof) {
+            (Some(path), aof) => {
+                let began = Instant::now();
+                let mut store = snapshot::load(&path)?;
+                server.state.runtime.snapshot_restore_micros =
+                    u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+                if let Some(config) = aof {
+                    let aof = Aof::seed(&config, &mut store)?;
+                    server.state.runtime.persistence = aof.stats();
+                    server.state.aof = Some(aof);
+                }
+                server.state.store = store;
+            }
+            (None, Some(config)) => {
+                let (aof, store) = Aof::open(config)?;
+                server.state.runtime.persistence = aof.stats();
+                server.state.aof = Some(aof);
+                server.state.store = store;
+            }
+            (None, None) => {}
+        }
         Ok(server)
     }
 

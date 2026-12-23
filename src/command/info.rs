@@ -246,28 +246,50 @@ fn render(
             out,
             "ferrumdb_aof_fsync_policy:{}\r\nferrumdb_aof_last_sync_status:{}\r\n",
             stats.policy.map_or("disabled", |policy| policy.name()),
-            if stats.sync_errors != 0 {
-                "err"
-            } else if stats.sync_count != 0 {
-                "ok"
-            } else {
-                "n/a"
-            }
+            crate::persistence::status(stats.last_sync_ok)
         )?;
         for (name, count) in [
             ("records_written", stats.records_written),
+            ("current_file_records", stats.current_file_records),
             ("write_errors", stats.write_errors),
             ("sync_count", stats.sync_count),
             ("sync_errors", stats.sync_errors),
             ("sync_micros_total", stats.sync_micros),
             ("unsynced_records", stats.unsynced_records),
             ("replayed_records", stats.replayed_records),
+            ("replay_duration_us", stats.replay_micros),
             ("repaired_bytes", stats.repaired_bytes),
             ("recovery_expirations", stats.recovery_expirations),
             ("recovery_records", stats.recovery_records),
         ] {
             write!(out, "ferrumdb_aof_{name}:{count}\r\n")?;
         }
+        let snapshots = runtime.map(|live| live.snapshots).unwrap_or_default();
+        write!(
+            out,
+            concat!(
+                "ferrumdb_snapshot_count:{}\r\n",
+                "ferrumdb_snapshot_last_status:{}\r\n",
+                "ferrumdb_snapshot_last_duration_ms:{}\r\n",
+                "ferrumdb_snapshot_last_size_bytes:{}\r\n",
+                "ferrumdb_snapshot_restore_duration_us:{}\r\n",
+                "ferrumdb_aof_compaction_count:{}\r\n",
+                "ferrumdb_aof_compaction_last_status:{}\r\n",
+                "ferrumdb_aof_compaction_last_duration_ms:{}\r\n",
+                "ferrumdb_aof_compaction_before_bytes:{}\r\n",
+                "ferrumdb_aof_compaction_after_bytes:{}\r\n",
+            ),
+            snapshots.count,
+            crate::persistence::status(snapshots.last_ok),
+            snapshots.duration_ms,
+            snapshots.size,
+            runtime.map_or(0, |live| live.snapshot_restore_micros),
+            stats.compaction.count,
+            crate::persistence::status(stats.compaction.last_ok),
+            stats.compaction.duration_ms,
+            stats.compaction_before_bytes,
+            stats.compaction.size,
+        )?;
     }
     Ok(())
 }

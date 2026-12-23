@@ -1,6 +1,7 @@
 //! Version 1 frames contain a complete command or maintenance batch.
 use crate::protocol::Frame;
-use std::io::{self, Read};
+use crate::storage::Store;
+use std::io::{self, Read, Write};
 use std::num::NonZeroU64;
 
 pub(super) const HEADER: &[u8; 12] = b"FERRUMAOF\0\x01\0";
@@ -132,6 +133,52 @@ impl Batch {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ImageStats {
+    pub(super) keys: u64,
+    pub(super) frames: u64,
+    pub(super) bytes: u64,
+}
+
+// Stream a consistent state through bounded batches. Large individual puts
+// get their own frame and are still subject to the regular AOF limits.
+pub(super) fn write_image(
+    out: &mut impl Write,
+    header: &[u8],
+    store: &Store,
+    now: Option<u64>,
+) -> io::Result<ImageStats> {
+    const TARGET: usize = 1024 * 1024;
+    let mut stats = ImageStats {
+        bytes: header.len() as u64,
+        ..ImageStats::default()
+    };
+    out.write_all(header)?;
+    let mut batch = Batch::default();
+    let mut flush = |batch: Batch| -> io::Result<()> {
+        let wire = batch.finish()?;
+        if !wire.is_empty() {
+            out.write_all(&wire)?;
+            stats.bytes += wire.len() as u64;
+            stats.frames += 1;
+        }
+        Ok(())
+    };
+    let mut keys = 0u64;
+    for (key, value, deadline) in store.live_entries(now) {
+        if !batch.wire.is_empty() && batch.wire.len() + 17 + key.len() + value.len() > TARGET {
+            flush(std::mem::take(&mut batch))?;
+        }
+        batch.push(Effect::Put(key, value, deadline));
+        keys = keys
+            .checked_add(1)
+            .ok_or_else(|| invalid("too many persistence keys"))?;
+    }
+    flush(batch)?;
+    stats.keys = keys;
+    Ok(stats)
+}
+
 pub(super) fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -156,6 +203,14 @@ pub(super) fn read_frame(reader: &mut impl Read, remaining: u64) -> io::Result<V
     }
     let mut prefix = [0; 4];
     read_known_bytes(reader, &mut prefix)?;
+    read_frame_after_prefix(reader, remaining, prefix)
+}
+
+pub(super) fn read_frame_after_prefix(
+    reader: &mut impl Read,
+    remaining: u64,
+    prefix: [u8; 4],
+) -> io::Result<Vec<u8>> {
     let length = usize::try_from(u32::from_le_bytes(prefix))
         .map_err(|_| invalid("AOF record length out of range"))?;
     if !(9..=MAX_PAYLOAD).contains(&length) {
@@ -270,7 +325,7 @@ const fn crc_table() -> [u32; 256] {
     table
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(super) fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = crc_table();
     !bytes.iter().fold(!0, |crc, &byte| {
         TABLE[((crc as u8) ^ byte) as usize] ^ (crc >> 8)
