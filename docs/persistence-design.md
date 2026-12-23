@@ -1,10 +1,10 @@
 # Persistence integration design
 
-The Phase 7E design is implemented for strict append-only recovery in Phase 8A. The server records effects within the existing storage boundaries and releases replies after the configured durability step. Snapshots remain a design extension. [Current AOF implementation and verification](persistence.md)
+Both execution engines capture canonical effects and append them in database order. Phase 8B adds periodic sync, explicit tail repair and durable startup expiration. [Current AOF implementation and verification](persistence.md)
 
 ## Capture applied effects
 
-The mutex engine holds the store lock through each command. The dedicated engine executes commands and active batches on the queue owner. These are the ordering points for any future journal. Prepare and order effects while holding exclusive database access. A successful network write can still lose its reply, so socket I/O belongs outside the durability decision.
+The mutex engine holds the store lock through each command. The dedicated engine executes commands and active batches on the queue owner. Each engine keeps exclusive database access from effect collection through append and any sync required before acknowledgement. A successful network write can still lose its reply, so socket I/O belongs outside the durability decision.
 
 | Path | Durable effect to capture |
 | --- | --- |
@@ -21,14 +21,28 @@ Persist the result of conditions and arithmetic. Evaluating NX, XX, GT, LT or IN
 
 Each entry holds an optional absolute Unix millisecond deadline. Resolve relative EX and PX operands on initial execution, then persist the resolved deadline with the applied mutation. EXAT, PXAT, EXPIRE and PEXPIRE converge on that same representation. A replacement that clears or retains a deadline records the resulting state explicitly.
 
-A snapshot should capture physical records and their deadlines at a consistent sequence boundary. Record the journal sequence corresponding to that cut. On recovery, load the snapshot, apply later committed effects in order, then take a trusted wall-clock sample and discard still-volatile records due at that sample. Start request processing and scheduled maintenance after reconstruction. Filtering intermediate journal states against recovery time could drop a value before a later PERSIST or deadline replacement reestablishes its lifetime.
+Replay restores the final value and deadline for each key before reading the clock. Checking intermediate deadlines would drop records needed by later PERSIST or replacement effects. A future snapshot must capture values and deadlines at a consistent journal boundary so this ordering also holds when replay starts from a snapshot.
 
 The existing `write_entry` and `DeadlineIndex::replace` paths maintain key and payload accounting and the deadline index together. `remove_indexed_entry` coordinates removal. The recovery operation reuses these primitives with supplied absolute deadlines and skips clock-dependent condition checks during replay. Existing client handlers sample time and check conditions, so they do not serve as replay APIs. Rebuild the index from recovered records. The index is derived state. If recovery cannot read a trustworthy clock, report the failure before serving the rebuilt database.
 
-## Phase 8A verification cases
+## Record limits and failure isolation
 
-- Replay a relative TTL after downtime and verify that remaining lifetime reflects the original deadline.
-- Replay timed writes followed by PERSIST, replacement, explicit deletion, and recreation.
-- Reject startup for a truncated final journal record without exposing a partial MSET.
-- Merge a snapshot cut with later lazy and active removals and confirm physical keys, index entries and reported buffer capacities.
-- Check acknowledgement and fsync policy against complete and partial I/O failures.
+The 64 MiB payload limit includes the four-byte effect count. The largest current multi-key mutation is MSET. For each pair with key length K and value length V, a lazy deletion plus replacement takes at most `22 + 2K + V` bytes. Two legal RESP bulk arguments take at least `12 + K + V` bytes, so the total effect payload fits under twice the 32 MiB maximum request size, including the count. DEL, EXISTS and MGET can log at most one delete per supplied key. A single-key operation can emit at most a lazy delete and a new value or deadline, including a maximum-sized APPEND result. The maximum effect count accommodates these cases. Preflight also rejects larger in-process frames and protects against changing the protocol limits independently of the journal capacity. A future multi-key command must participate in this calculation.
+
+The state gate owns the store, effect buffer and locked file. Commands change the private store and collect effects under the same gate. Once a write or sync fails the gate returns an AOF error before any later execution and asks the listener to drain. This keeps unrecorded changes private without a per-command undo log. Read or allocation failures while replaying keep partially rebuilt state private. The decoder and replay buffers use fallible reservation where practical. The standard library deadline tree still allocates through its ordinary insertion path.
+
+## Time domains and ownership
+
+The wall clock determines expiration. The independent periodic sync timer uses `Instant` and schedules from completion of its previous attempt. The mutex maintainer waits on the lifecycle condition variable and acquires the same database lock as client workers only when a tick requires it. The dedicated owner waits for the earlier of the next expiration or sync tick and checks timing after each dequeued message. Neither engine delegates writes or syncs to another file owner. The listener joins connection workers before dropping the database. Mutex maintenance has already been signalled to stop, and a dedicated shutdown marker is sent after the last connection worker exits. The final file sync runs while the file is still locked.
+
+After valid-prefix replay the clock is sampled before a potential repair. A private startup store uses the usual expiration path to collect bounded delete batches. Sync of these frames is required before serving. If startup fails mid-cleanup, a later replay can see complete deletion frames already written and still has to handle any incomplete final frame under the configured policy. A startup that completed the sync cannot later restore those deleted entries just because its wall time moved backward.
+
+## Verification design
+
+- The writer trait makes short, zero-length and interrupted writes deterministic. Injected errors distinguish a failed append after some accepted bytes from a flush or sync error after a complete record. The counters track this distinction and retries stay blocked.
+- The repair seam injects backup and truncate failures. Separate byte fixtures exercise header and length rejection, CRC failures at the tail and interior, and all incomplete frame boundaries. A partial batch never reaches storage.
+- Manual clock tests replay PERSIST, replacement and a due key before restarting again with an earlier timestamp. They check that the delete was synced even with deferred policies and that a second startup writes no duplicate delete.
+- Subprocess tests kill only the child they start and restart under the same journal path. Exact assertions cover sync-on-ack and repaired prefixes. Weaker-policy assertions verify an ordered prefix and atomicity. An OS process kill leaves the filesystem and storage stack running, so hardware power-loss behavior remains untested.
+- Both engines run concurrent commands with persistence. Capacity-one dedicated tests exercise queue pressure, periodic sync progress and a failed periodic sync while traffic is in flight.
+
+See the file format, backup and crash boundaries in the persistence guide. [Append-only persistence](persistence.md)

@@ -6,14 +6,15 @@ FerrumDB can recover from a versioned append-only file (AOF). Enable it when sta
 cargo run --release -- --appendonly yes --aof-file target/demo.aof --appendfsync always --interactive
 ~~~
 
-Use a new path for a fresh database. Restart with the same path to restore that database. Type `shutdown` in the server terminal to drain and close it. Persistence defaults to `--appendonly no`, which opens no file. With persistence enabled, the default target is `ferrumdb.aof` relative to the process working directory and the default sync policy is `always`. The path's parent directory must exist. Both `--aof-file` and `--appendfsync` require `--appendonly yes`. Use a separate data directory or ignored `*.aof` paths for user data.
+Use a new path for a fresh database. Restart with the same path to restore that database. Type `shutdown` in the server terminal to drain and close it. Persistence defaults to `--appendonly no`, which opens no file. With persistence enabled, the default target is `ferrumdb.aof` relative to the process working directory and the default sync policy is `always`. The path's parent directory must exist. `--aof-file`, `--appendfsync` and `--aof-recovery` require `--appendonly yes`. Keep files and backups in a private data directory.
 
 ## Execution and visibility
 
 ~~~mermaid
 flowchart TD
     TCP[Decode RESP2 request] --> Gate[Acquire database mutex or dequeue on owner]
-    Gate --> Exec[Validate and execute with command clock sample]
+    Gate --> Check[Check journal size budget for the request]
+    Check --> Exec[Validate and execute with command clock sample]
     Exec --> Effects[Collect applied effects in a bounded frame]
     Effects --> Write[Append complete batch if state changed]
     Write --> Sync[Sync file when policy requires it]
@@ -27,9 +28,9 @@ SET, MSET, conditional writes, arithmetic and APPEND record the resulting bytes 
 
 The standalone library's `Store::clear` acts on its caller-owned in-memory store. The server has no command that invokes it.
 
-The existing store first applies changes to private in-memory state while the mutex guard or dedicated owner has exclusive access. An effect recorder collects bytes as those changes happen. The server appends and synchronizes that batch before allowing any later command to see the state or releasing a successful reply. This design shares the existing command validation and execution path, keeps one time observation per operation, and avoids copying the database or re-evaluating the command. It uses fail-closed shutdown on journal errors instead of an undo log.
+The existing store first applies changes to private in-memory state while the mutex guard or dedicated owner has exclusive access. An effect recorder collects bytes as those changes happen. The server appends the batch and completes any sync required by the selected policy before releasing the reply or allowing later commands to see the state. This design shares the existing command validation and execution path, keeps one time observation per operation, and avoids copying the database or re-evaluating the command. It uses fail-closed shutdown on journal errors instead of an undo log.
 
-No network I/O runs inside the mutex or owner execution boundary. Synchronous file I/O adds latency to that boundary. Both client commands and scheduled expiration share the same serialization and journal ordering. An active cycle can stop below its normal removal budget to keep the journal batch within the format limit.
+No network I/O runs inside the mutex or owner execution boundary. Synchronous file I/O adds latency to that boundary. Both client commands and scheduled expiration share the same serialization and journal ordering. An active cycle can stop below its normal removal budget to keep the journal batch within the format limit. Request preflight bounds both the number and serialized size of effects before the store changes. A request over budget receives a command error and leaves the journal healthy.
 
 ## Version 1 binary format
 
@@ -53,54 +54,97 @@ Each key or value is a four-byte byte length followed by exactly that many bytes
 
 ## Startup and recovery
 
-~~~mermaid
-flowchart LR
-    Open[Open file and take exclusive writer lock] --> Frames[Validate header and complete frames in order]
-    Frames --> Replay[Apply binary effects and rebuild index]
-    Replay --> Cut[Sample wall time once and remove due final entries]
-    Cut --> Serve[Start listeners and maintenance]
-    Frames -->|Invalid or incomplete record| Refuse[Fail startup without altering the file]
-    Cut -->|Required time unavailable| Refuse
+FerrumDB opens or creates the file and holds an exclusive file lock through validation, any repair, all appends and shutdown. A newly created file receives a header. Existing files require a complete valid header, including files of zero bytes. A second cooperating writer fails to start. File locks can be advisory and depend on the OS and filesystem. Keep the path stable and use one FerrumDB process per journal. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)
+
+Strict is the default. It validates the header, format version, lengths, checksums and effect history in order and refuses startup on incomplete or corrupt records. Normal replay applies complete decoded batches and rebuilds the ordered index and storage accounting without running commands or checking intermediate deadlines. The last valid byte offset is the end of the last completely validated and replayed record.
+
+Explicit `truncate-tail` permits a final partial length prefix, a valid declared length with incomplete payload, or a valid complete payload with missing checksum bytes. Available checksum bytes must match. Unsupported versions, malformed headers, invalid lengths, structurally invalid complete payloads and checksum-invalid complete records are fatal. Corruption in a complete interior record fails at that record. Recovery follows frame boundaries from the header. An incomplete payload lacks the checksum evidence needed to tell interrupted writes from damage that leaves a plausible final length.
+
+~~~powershell
+cargo run --release -- --appendonly yes --aof-file target/demo.aof --aof-recovery truncate-tail --appendfsync everysec --interactive
 ~~~
 
-Startup opens the file once. An absent or empty file receives a header. Existing nonempty data must pass header, version, framing, bound and checksum validation. Record lengths are checked against both the format limits and the remaining file size before allocating a payload buffer. A corrupt, unsupported or truncated file aborts startup. Phase 8A has strict recovery, so it does not truncate or recover a valid prefix automatically.
+Before truncation, FerrumDB copies the entire journal to a newly created sibling file and synchronizes it. The first name is `<journal>.tail-backup`. If it exists, FerrumDB tries suffixes `.1` through `.999`. Backup failure leaves the journal intact and refuses startup. After a successful backup, FerrumDB truncates at the last validated boundary, seeks there for appends, and synchronizes the repaired file regardless of policy. Truncation or sync failure refuses startup with the original bytes available in the backup. A successful repair discards only the incomplete final frame. Restart in strict mode to verify and continue with the repaired file. The backup may include values and keys and should receive the same access protections as the journal.
 
-Replay applies only complete decoded batches and skips command parsing, conditional tests and clock-based expiry. It rebuilds the ordered index and primary memory accounting as it applies effects. Only after all batches are applied does recovery evaluate final deadlines. This preserves a later PERSIST or replacement whose earlier deadline is already in the past. A volatile key loses elapsed TTL during downtime. If the recovered state includes deadlines and the clock cannot be read, startup fails. Replaying and filtering write no extra records. Store event counters reset at startup, and the historical peak starts at the recovered dataset byte count. The separate AOF replay counter reports complete frames read.
+### Absolute deadlines on restart
 
-A backward wall-clock change can delay expiration. If a previous startup discarded a due key based solely on its recovery-time sample, a subsequent restart after a backward clock adjustment can recover it from the original journal. Logged lazy, active and immediate deletions are replayed in order regardless of clock movement.
+After replaying the entire valid prefix, FerrumDB samples the wall clock once if the final state includes deadlines. This preserves later PERSIST and replacement operations. An unavailable clock aborts startup before repair or expiry writes. Startup appends actual deletions for all final due keys in bounded batches. It synchronizes the deletions before serving clients, including under `everysec` and `no`. Earlier wall time at a subsequent restart cannot restore a key removed by that durable deletion. A later replacement can recreate the key normally.
 
-## File locking, synchronization and failures
+Recovery-generated frames and expirations have separate counters. A subsequent replay includes those frames in the normal history and emits no redundant deletion. Store event counters reset after recovery and the historical peak starts at the recovered dataset size. Wall time still governs outstanding deadlines. Forward jumps can cause earlier cleanup and backward jumps can delay it. Deletions lost in a crash before sync under a weaker policy may still be absent from the recovered journal.
 
-FerrumDB holds a safe standard-library exclusive file lock from startup through shutdown. A second cooperating writer fails at open. On platforms with advisory locks, an external writer can disregard the lock. Keep the file under one FerrumDB process, and keep its path stable while the server runs. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)
+## Synchronization and acknowledgement
 
-| Policy | Successful reply | Graceful shutdown |
-| --- | --- | --- |
-| Disabled | In-memory command completion | In-memory state is discarded |
-| `always` | Full record write plus successful `File::sync_all` for each recorded batch | Synchronizes the open file before closing |
-| `no` | Full record write accepted by the OS | Synchronizes the open file before closing |
+| Policy | When an effectful command can reply | Between commands | Successful shutdown |
+| --- | --- | --- | --- |
+| Disabled | In-memory execution completed | Memory only | In-memory state is discarded |
+| `always` | Full batch written and synced | Each batch already requested a sync | Final sync |
+| `everysec` | Full batch write accepted by the OS | Sync dirty records on an approximately one-second schedule | Final sync |
+| `no` | Full batch write accepted by the OS | OS writeback | Final sync |
 
-The writer uses a single file handle, with no user-space write buffer. It retries interrupted writes and propagates failures after short writes through `write_all`. The OS can retain dirty pages after a write. Under `no`, a crash or power failure can lose recent acknowledged writes. File synchronization asks the OS to write file content and metadata. FerrumDB does not separately synchronize the parent directory entry, and filesystem and device behavior can limit power-loss protection. [Rust file synchronization](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
+The file owner flushes and calls `File::sync_all`. It writes directly through `File` without a user-space write buffer. The everysec deadline uses monotonic time independently of expiration wall time. Clean periodic ticks skip the file operation. The mutex engine reuses its maintenance thread. The dedicated owner checks deadlines even if its queue stays full. Sync keeps the same exclusive database access as journal appends, so a slow sync stalls commands. The next interval begins after the sync attempt, and missed ticks do not accumulate. Thread scheduling, time waiting for exclusive access and filesystem stalls can extend the window beyond one second.
 
-A codec, append or sync failure marks the journal terminal and begins shutdown. The failing command returns a persistence error when its reply can be delivered. Later admitted requests cannot read or mutate the tentative state. A complete record can survive an unsuccessful sync or a lost reply and be applied on restart. The client cannot infer the mutation outcome from such a failure. FerrumDB does not retry it. A partial record causes strict recovery to reject the file. Graceful shutdown reports a failed final sync as an error.
+A successful file sync asks the OS to persist file content and metadata. FerrumDB does not separately sync parent directory entries for a new journal or backup. OS, filesystem and storage-device behavior can affect survival after a power loss. Process termination can leave OS cache pages intact. [Rust file synchronization](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
+
+## Failure boundaries
+
+| Interruption | Recovery and acknowledgement |
+| --- | --- |
+| Before append | Tentative memory changes disappear with the process. Replay can recover only earlier recorded effects. |
+| During append | Strict startup rejects an incomplete final frame. Explicit repair backs it up and retains the valid prefix. Complete detected corruption remains fatal. |
+| Full append before sync | The record may survive and replay, or a crash may lose bytes or the whole suffix. `everysec` and `no` may have already acknowledged it. |
+| Sync succeeds before reply arrives | The complete record is eligible for replay, subject to the filesystem guarantees. A disconnected client may see no reply even when the change survives. |
+| After acknowledgement | `always` has requested sync for the batch. Weaker policies may still have dirty records. |
+| During expiration cleanup | An active batch is written atomically like a command. Startup replays the prefix, then writes and syncs any extra deletions still due at its recovery clock sample. |
+| During graceful shutdown | Accepted work drains. An in-flight maintenance operation can finish. A successful shutdown includes a final sync, and a failure is reported as a server error. |
+
+Short writes and interrupted writes are handled by `write_all`. A terminal frame construction, write, flush or sync failure closes the execution gate and requests shutdown. The failing command receives a persistence error if its connection can still carry a reply. Queued commands cannot read or extend unsafe tentative state. Failed or lost replies can correspond to committed mutations. FerrumDB does not automatically retry them. An open, lock, backup, recovery validation, truncation or required recovery sync failure prevents serving any recovered state.
 
 ## INFO PERSISTENCE
 
 | Field | Meaning |
 | --- | --- |
 | `aof_enabled` | 0 or 1 |
-| `aof_current_size` | Bytes at startup plus bytes accepted by successful OS write calls |
-| `aof_last_write_status` | `ok`, `err` on terminal failure, or `n/a` when disabled. Shutdown can close connections before the failure state is observable. |
-| `ferrumdb_aof_records_written` | Complete frames appended during this process, including a complete append followed by a failed sync |
+| `aof_current_size` | Validated or repaired file size plus newly accepted bytes, including a partial append on terminal failure |
+| `aof_last_write_status` | `ok`, `err` on terminal failure, or `n/a` when disabled |
+| `ferrumdb_aof_fsync_policy` | `always`, `everysec`, `no` or `disabled` |
+| `ferrumdb_aof_records_written` | Complete frames appended this process, including startup deletes and complete frames before failed syncs |
 | `ferrumdb_aof_write_errors` | Frame construction or append failures |
-| `ferrumdb_aof_sync_errors` | File synchronization failures |
-| `ferrumdb_aof_replayed_records` | Complete frames applied at startup |
-| `ferrumdb_aof_fsync_policy` | `always`, `no`, or `disabled` |
+| `ferrumdb_aof_sync_count` | Successful journal syncs, including applicable header, repair and recovery syncs |
+| `ferrumdb_aof_sync_errors` | Failed flush or sync operations. A terminal failure prevents another attempt. |
+| `ferrumdb_aof_sync_micros_total` | Cumulative elapsed microseconds of journal flush and sync calls, including failures. Separate backup-file syncs are excluded. |
+| `ferrumdb_aof_unsynced_records` | Complete frames written since the last successful sync. The header and partial writes are excluded. |
+| `ferrumdb_aof_last_sync_status` | `ok` after a successful sync, `err` after failure or `n/a` before any journal sync |
+| `ferrumdb_aof_replayed_records` | Complete frames applied from the existing file during startup |
+| `ferrumdb_aof_repaired_bytes` | Physical bytes removed from the incomplete suffix at startup |
+| `ferrumdb_aof_recovery_expirations` | Keys deleted and journaled during this startup |
+| `ferrumdb_aof_recovery_records` | New frames containing those startup expirations |
 
-INFO filters, aliases and RESP2 formatting include this section. INFO does not disclose the journal path. Snapshots, compaction, automatic tail repair, and the every-second sync policy are outside Phase 8A. Without compaction the journal grows with mutations, and startup replay time grows with the file.
+INFO retains its section filtering and excludes journal and backup paths. Shutdown can make the failure counters unobservable to clients. These measurements describe FerrumDB's file operations. Without compaction, the journal grows with mutations and startup cost grows with the file.
 
-## Demonstration and measurements
+## Phase 8B demonstration and measurements
 
-Run `cargo build --release` then `python -B examples/persistence.py` for graceful shutdown and restart on isolated mutex and dedicated servers. Use `python -B examples/persistence.py --measure` for the release probe. Each trial uses 250 sequential SET operations on the same key and payload after 10 warmup writes. Policies rotate across three trials per engine. Recorded latencies are loopback round-trip times.
+~~~powershell
+cargo build --release
+python -B examples/crash_recovery.py
+python -B examples/crash_recovery.py --measure
+~~~
+
+The demonstration starts private loopback servers on both engines and kills only its own child processes. In the observed run both engines recovered six initial frames, intact binary bytes and both MSET values. The expired key returned `PTTL -2` and startup wrote one deletion frame. Strict startup exited with code 1 at offset 290 on the deliberately shortened checksum. Explicit repair replayed seven frames, removed 58 bytes, preserved a byte-for-byte 348-byte backup and left both keys from the incomplete batch absent.
+
+The focused release run used Windows 11 loopback on an Intel Core i5-12450H, with the mutex engine, one client, a 128-byte value and ten warmup writes. Each policy ran three trials targeting 2.4 seconds. Actual windows ranged from 2.4000 to 2.4004 seconds. The table gives the median of each per-trial metric. Journal bytes include the header and warmup. Syncs and sync time are INFO deltas around the measured SET loop, which exclude warmup and final shutdown. Latency measures the client round trip. Faster policies produce more journal bytes in a fixed time window because they complete more writes.
+
+| Policy | Seconds | SET/s | Mean µs | p50 µs | p95 µs | p99 µs | Journal bytes | Syncs | Total sync µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `disabled` | 2.4000 | 25790.51 | 38.57 | 32.60 | 66.90 | 103.50 | 0 | 0 | 0 |
+| `always` | 2.4001 | 1987.20 | 502.65 | 449.50 | 680.30 | 895.90 | 774372 | 4770 | 1915263 |
+| `everysec` | 2.4000 | 23702.04 | 42.00 | 35.60 | 69.10 | 110.00 | 9217002 | 2 | 41639 |
+| `no` | 2.4000 | 24070.07 | 41.36 | 35.60 | 70.10 | 110.00 | 9360210 | 0 | 0 |
+
+The periodic trials each crossed two sync cycles. Sync-on-ack paid for file sync in each measured round trip. Periodic sync and OS writeback acknowledged writes before this durability step. The numbers are specific to this workload, machine and filesystem.
+
+## Phase 8A demonstration and measurements
+
+The table below preserves the Phase 8A measurements. Run `cargo build --release` then `python -B examples/persistence.py` for graceful shutdown and restart on isolated mutex and dedicated servers. Use `python -B examples/persistence.py --measure` for the release probe. Each trial uses 250 sequential SET operations on the same key and payload after 10 warmup writes. Policies rotate across three trials per engine. Recorded latencies are loopback round-trip times.
 
 Both engines wrote nine frames into a 345-byte journal, and replayed all nine without growing the file. The demo recovered `Sarthak`, counter `3`, binary bytes `00 0d 0a ff`, and the persistent value `keep`. The deleted key remained absent. The recorded PTTL changed from 59,998 to 59,949 ms on mutex and 59,999 to 59,959 ms on dedicated across graceful restarts.
 

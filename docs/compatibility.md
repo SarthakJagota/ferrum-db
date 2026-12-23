@@ -64,7 +64,7 @@ FerrumDB uses an ordered deadline index and a fixed interval and batch budget. T
 
 ## Append-only file compatibility
 
-FerrumDB uses its own binary journal format and supports sync policies `always` and `no`. Redis AOF files cannot be loaded into FerrumDB. `INFO PERSISTENCE` exposes the enabled flag, size and write status plus FerrumDB-specific counters and policy. The server still exposes 21 commands. [Format and recovery behavior](persistence.md)
+FerrumDB's version 1 binary journal stores canonical storage effects. Redis AOF files use a different format. The `always`, `everysec` and `no` labels describe FerrumDB's acknowledgement and synchronization points. Strict recovery is the default, with explicit `truncate-tail` repair available for an incomplete final frame. `INFO PERSISTENCE` preserves its existing fields and adds synchronization, repair and startup expiration counters. The 21-command redis-py matrix also runs with persistence enabled on both engines and verifies a binary batch and an absolute expiration deadline after restart. [Format and recovery behavior](persistence.md)
 
 ## Client limits and local shutdown
 

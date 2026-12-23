@@ -1,10 +1,16 @@
 # FerrumDB development status
 
+## Phase 8B
+
+Both engines support `always`, `everysec` and `no` synchronization with persistence disabled by default. Strict startup validates an entire journal. Explicit incomplete-tail repair backs up the original and synchronizes the truncated journal. Recovery writes and synchronizes expiration deletions before serving, so a later backward clock adjustment cannot recover those deleted keys from the journal. [Durability and startup behavior](persistence.md)
+
+Verification passed 357 default and release Rust tests, 361 all-feature Rust tests and 25 Python tests. All 342 Phase 8A default tests still pass. The 21-command redis-py matrix, crash suite and restart demonstrations passed on both engines. [Process crash demonstration and four-policy measurements](persistence.md#phase-8b-demonstration-and-measurements)
+
 ## Phase 8A
 
 FerrumDB 0.1.0 supports optional append-only persistence on both engines. Its binary journal stores applied effects with absolute deadlines. Startup validates and replays complete batches, then drops due keys before starting maintenance. The default mode keeps all data in memory. Enabled journals support synchronous `always` and deferred `no` policies. [Format, durability and limits](persistence.md)
 
-Verification passed 342 default and release Rust tests, 346 all-feature Rust tests and 25 Python tests. All 326 Phase 7E default test names were retained. The restart demonstration recovered nine records and 345 bytes on each engine. [Demonstration and matched SET measurements](persistence.md#demonstration-and-measurements)
+Verification passed 342 default and release Rust tests, 346 all-feature Rust tests and 25 Python tests. All 326 Phase 7E default test names were retained. The restart demonstration recovered nine records and 345 bytes on each engine. [Demonstration and matched SET measurements](persistence.md#phase-8a-demonstration-and-measurements)
 
 ## Phase 7E and Phase 7 completion
 

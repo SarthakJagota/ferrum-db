@@ -1,8 +1,10 @@
 # FerrumDB architecture
 
-## Phase 8A append-only file
+## Append-only persistence and recovery
 
-The server recovers storage before accepting client requests and owns one optional journal alongside the store and runtime. Storage collects binary applied effects under the mutex or dedicated owner. The server appends one bounded frame per command or active cycle and syncs it when required. The dispatcher can then release the response. A write or sync failure disables later executions and begins shutdown. [Format, replay and durability](persistence.md)
+The server recovers storage before serving client requests. The mutex guard or dedicated owner controls the store, runtime and optional journal. Storage collects canonical binary effects after the persistence preflight, and the server appends one frame per effectful command or active cycle. Replies leave the execution boundary after the configured acknowledgement step. The same owner handles periodic and final sync. A write, flush or sync failure prevents later execution and begins shutdown. [Format, replay and durability](persistence.md)
+
+Startup validates complete frames in order with the file locked. Explicit tail repair preserves a synchronized backup before truncating at the last valid offset. After replay, the store samples the wall clock and journals the keys due at that sample. Recovery syncs the deletions before publishing the store. [Recovery algorithm and failure boundaries](persistence.md#startup-and-recovery)
 
 ## Phase 7D active expiration
 

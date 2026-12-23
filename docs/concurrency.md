@@ -2,7 +2,7 @@
 
 ## AOF ordering across engines
 
-When AOF is enabled, the mutex guard or dedicated owner retains exclusive access through effect collection, append and the configured sync. Network encoding and writes happen afterward. No later request can inspect tentative state after an AOF failure. Active expiration uses the same journal order as commands. Graceful shutdown drains admitted work, joins maintenance and calls the final file sync before releasing the journal lock. Disk stalls therefore delay commands and can outlast a socket grace period. [Write ordering and durability](persistence.md#execution-and-visibility)
+When AOF is enabled, the mutex guard or dedicated owner retains exclusive access through effect collection, append and any required sync. Network encoding and writes happen afterward. An AOF failure prevents further execution before another command can inspect tentative state. Active expiration uses the same journal order as commands. Graceful shutdown drains admitted work, joins maintenance and calls the final file sync before releasing the journal lock. Disk stalls therefore delay commands and can outlast a socket grace period. [Write ordering and durability](persistence.md#execution-and-visibility)
 
 ## Command time and lazy cleanup
 
@@ -17,6 +17,8 @@ The mutex engine starts one worker when the expiration interval is nonzero. It w
 The dedicated owner uses the time remaining until the next tick as its inbox receive timeout. It also checks the schedule after each message, so continuous traffic cannot suppress maintenance. A maintenance batch does not use a queue slot, and ready requests keep their inbox order. Each engine starts the next interval when the maintenance attempt ends. Missed ticks never trigger catch-up batches.
 
 Shutdown wakes the mutex worker through the lifecycle condition variable. An in-flight batch can finish. The dedicated owner stops scheduling batches while draining, keeps consuming accepted commands, and exits when it receives the shutdown marker after workers join. The listener joins the maintenance worker or owner before reporting shutdown complete. For a finite stream source, admitted clients can finish naturally before maintenance is stopped. [Schedule and limits](expiration.md#active-expiration)
+
+With `everysec`, the existing maintenance path also tracks an independent monotonic sync deadline. Both engines use the earlier deadline when waiting. The mutex worker acquires the database guard for its sync, and the dedicated owner syncs between inbox messages even during sustained traffic. A clean tick performs no file I/O. Sync work needs no inbox slot or worker reply. On failure the owner marks persistence terminal and signals shutdown. During drain, the final sync follows all admitted command execution. [Sync timing and counters](persistence.md#synchronization-and-acknowledgement)
 
 ## Expiration under concurrent traffic
 
