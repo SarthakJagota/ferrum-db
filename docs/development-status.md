@@ -1,10 +1,16 @@
 # FerrumDB development status
 
+## Phase 8A
+
+FerrumDB 0.1.0 supports optional append-only persistence on both engines. Its binary journal stores applied effects with absolute deadlines. Startup validates and replays complete batches, then drops due keys before starting maintenance. The default mode keeps all data in memory. Enabled journals support synchronous `always` and deferred `no` policies. [Format, durability and limits](persistence.md)
+
+Verification passed 342 default and release Rust tests, 346 all-feature Rust tests and 25 Python tests. All 326 Phase 7E default test names were retained. The restart demonstration recovered nine records and 345 bytes on each engine. [Demonstration and matched SET measurements](persistence.md#demonstration-and-measurements)
+
 ## Phase 7E and Phase 7 completion
 
 Expiration verification is complete. All 323 Phase 7D default Rust tests were retained. The current project passes 326 default and release Rust tests, 330 all-feature Rust tests and 25 Python tests. redis-py verified all 21 RESP2 commands on both engines. The model passed 5,000 histories and the stress tests confirmed that repeated deadline changes do not accumulate index entries. [Expiration verification and release measurements](expiration.md#phase-7e-verification)
 
-The server still uses physical key counts in DBSIZE and INFO. Due keys can remain in those counts until a keyed lookup or a maintenance batch reclaims them. The proposed Phase 8A integration records applied effects with absolute deadlines and rebuilds the index during recovery. [Persistence design](persistence-design.md)
+The server still uses physical key counts in DBSIZE and INFO. Due keys can remain in those counts until a keyed lookup or a maintenance batch reclaims them. Phase 8A implements the proposed recovery model. [Persistence design](persistence-design.md)
 
 ## Phase 7D
 
@@ -20,4 +26,4 @@ SET accepts NX or XX and one of EX, PX, EXAT, PXAT or KEEPTTL. The server valida
 
 Phase 7C verification passed 315 default Rust tests, 315 release tests, 319 all-feature tests and 25 Python tests. The Rust suites exercise the deterministic clock, both engines and an independent model for histories containing SET expiration options. The optional redis-py scripts verified all 21 commands on both engines, including concurrent SET NX with an expiration. Run the live session demo with `python -B examples/expiration.py` while FerrumDB listens on loopback.
 
-The server also uses lazy expiration on foreground access. Due records remain in physical counts until reclaimed. Disk persistence, eviction and replication are future work.
+The server also uses lazy expiration on foreground access. Due records remain in physical counts until reclaimed. Snapshots, eviction and replication are future work.

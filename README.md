@@ -2,9 +2,9 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 7E** adds expiration verification across storage, RESP2 and both execution engines. FerrumDB supports 21 commands, including lazy and bounded active expiration. See the [expiration guide](docs/expiration.md), [development status](docs/development-status.md) and [persistence integration proposal](docs/persistence-design.md).
+**Phase 8A** adds opt-in append-only recovery on both execution engines. FerrumDB supports 21 RESP2 commands and exposes journal state through `INFO PERSISTENCE`. [Persistence guide](docs/persistence.md) · [Development status](docs/development-status.md)
 
-Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects and is lost when the server stops.
+Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
 
 ## How concurrent clients share data
 
@@ -72,6 +72,16 @@ Run `cargo build --release` and `python -B examples/active_expiration.py` to obs
 
 The expiration reference model completed 5,000 seeded histories with 297,562 operations. The metadata stress suite also ran 100,000 deadline replacements and 10,000 churn rounds. [Reproduction commands and results](docs/expiration.md#phase-7e-verification)
 
+### Append-only persistence
+
+```powershell
+cargo run --release -- --appendonly yes --aof-file target/demo.aof --appendfsync always --interactive
+```
+
+Persistence is disabled by default. If enabled, the default file is `ferrumdb.aof` in the working directory. `always` synchronizes each complete mutation record before acknowledging it. `no` relies on OS writeback between commands and synchronizes at graceful shutdown. Restart with the same path to recover absolute deadlines and values. Startup rejects damaged or incomplete journals.
+
+Run `cargo build --release` followed by `python -B examples/persistence.py` for the isolated restart demo. Add `--measure` for matched SET trials. [File format, guarantees and measurements](docs/persistence.md)
+
 ### INFO and server statistics
 
 Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insensitive. The server returns one bulk string containing CRLF-terminated fields in the order below. A blank line separates sections.
@@ -83,8 +93,9 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
 | `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, immediate, lazy and active expiration totals, maintenance cycles, clock errors, stored volatile and persistent counts, and deadline-index entries and key-buffer capacity |
 | `KEYSPACE` | A `db0` row only when the database contains keys. `keys` and `expires` count physical records and stored deadlines. Unvisited expired records remain included. |
+| `PERSISTENCE` | Journal enabled state, byte size, policy, records and errors |
 
-`INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all five supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
+`INFO`, `INFO DEFAULT`, `INFO ALL` and `INFO EVERYTHING` select all six supported sections. Duplicate names yield one section. Unknown names are ignored. If none match, the result is an empty bulk string (`$0\r\n\r\n`). Section selection follows the [Redis INFO conventions](https://redis.io/docs/latest/commands/info/) for this subset.
 
 For example, `INFO KEYSPACE SERVER` returned sections in server order on a local Windows run. Uptime, port, platform and key count depend on the running instance.
 
@@ -210,7 +221,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Public expiration commands and SET expiration options
 - [x] Bounded active cleanup and configurable maintenance
 - [ ] Configurable memory limits and LRU and LFU eviction policies
-- [ ] Append-only file persistence, snapshots, and crash recovery
+- [x] Optional append-only persistence and strict startup recovery
+- [ ] Snapshots and automatic recovery of a truncated log tail
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
 - [ ] CI/CD and Docker deployment
@@ -239,7 +251,7 @@ fn main() {
 
 `set` takes ownership of the key and value. A new key returns `None`. Replacing a value returns the old one without increasing `len()`. `get` borrows a value from the store. `delete` transfers the removed value to the caller. A missing key returns `None` even when other keys hold empty strings. `contains_key` checks membership, `is_empty` checks for zero keys and `clear` drops all entries while retaining map capacity.
 
-Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. Keyed reads require `&mut Store` for lazy removal. The store has no configured memory limit, eviction or persistence.
+Lookups hash the key bytes, so longer keys cost more to process. The [storage design](docs/architecture.md#phase-4a-in-memory-storage) explains collisions, resizing, memory use and the independent reference model. Keyed reads require `&mut Store` for lazy removal. The standalone store has no configured memory limit or eviction. The server owns the optional AOF.
 
 ### Extended storage operations
 
@@ -455,7 +467,7 @@ cargo run --release -- --engine dedicated --queue-capacity 1024
 
 Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. For graceful shutdown, start with `--interactive` and type `shutdown` or `quit` locally. Ctrl+C can terminate the process without cleanup. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
 
-Use `cargo run -- --help` for all options. Timeouts use whole seconds. A response has 30 seconds to write by default. Shutdown allows 5 seconds before forcing remaining sockets closed. In-memory data is lost on exit.
+Use `cargo run -- --help` for all options. Timeouts use whole seconds. A response has 30 seconds to write by default. Shutdown allows 5 seconds before forcing remaining sockets closed. Restart recovery requires enabling the AOF.
 
 ```sh
 cargo run --release -- --interactive --max-clients 64 --idle-timeout 30
@@ -599,4 +611,4 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
-There is no disk persistence, eviction or enforced memory budget. Due records can occupy memory until an access or a maintenance batch reclaims them. Restarting the server loses all data. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
+There is no eviction or enforced memory budget. Due records can occupy memory until an access or a maintenance batch reclaims them. AOF recovery requires a valid complete file. Journal writes grow the file until it is replaced in a future compaction workflow. See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.

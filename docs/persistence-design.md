@@ -1,6 +1,6 @@
 # Persistence integration design
 
-This is the Phase 7E proposal for Phase 8A. FerrumDB currently stores values and deadlines in memory. Persistence work can reuse the existing storage mutation boundaries and index invariants.
+The Phase 7E design is implemented for strict append-only recovery in Phase 8A. The server records effects within the existing storage boundaries and releases replies after the configured durability step. Snapshots remain a design extension. [Current AOF implementation and verification](persistence.md)
 
 ## Capture applied effects
 
@@ -23,12 +23,12 @@ Each entry holds an optional absolute Unix millisecond deadline. Resolve relativ
 
 A snapshot should capture physical records and their deadlines at a consistent sequence boundary. Record the journal sequence corresponding to that cut. On recovery, load the snapshot, apply later committed effects in order, then take a trusted wall-clock sample and discard still-volatile records due at that sample. Start request processing and scheduled maintenance after reconstruction. Filtering intermediate journal states against recovery time could drop a value before a later PERSIST or deadline replacement reestablishes its lifetime.
 
-The existing `write_entry` and `DeadlineIndex::replace` paths maintain key and payload accounting and the deadline index together. `remove_indexed_entry` coordinates removal. A future internal recovery operation can reuse these primitives with supplied absolute deadlines and no clock-dependent condition checks. Existing client handlers sample time and check conditions, so they do not serve as replay APIs. Rebuild the index from recovered records. The index is derived state. If recovery cannot read a trustworthy clock, report the failure before serving the rebuilt database.
+The existing `write_entry` and `DeadlineIndex::replace` paths maintain key and payload accounting and the deadline index together. `remove_indexed_entry` coordinates removal. The recovery operation reuses these primitives with supplied absolute deadlines and skips clock-dependent condition checks during replay. Existing client handlers sample time and check conditions, so they do not serve as replay APIs. Rebuild the index from recovered records. The index is derived state. If recovery cannot read a trustworthy clock, report the failure before serving the rebuilt database.
 
 ## Phase 8A verification cases
 
 - Replay a relative TTL after downtime and verify that remaining lifetime reflects the original deadline.
 - Replay timed writes followed by PERSIST, replacement, explicit deletion, and recreation.
-- Stop at a truncated final journal record without replaying a partial MSET.
+- Reject startup for a truncated final journal record without exposing a partial MSET.
 - Merge a snapshot cut with later lazy and active removals and confirm physical keys, index entries and reported buffer capacities.
-- Decide the exact acknowledgement and fsync policy before claiming crash durability.
+- Check acknowledgement and fsync policy against complete and partial I/O failures.

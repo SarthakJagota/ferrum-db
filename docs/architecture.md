@@ -1,5 +1,9 @@
 # FerrumDB architecture
 
+## Phase 8A append-only file
+
+The server recovers storage before accepting client requests and owns one optional journal alongside the store and runtime. Storage collects binary applied effects under the mutex or dedicated owner. The server appends one bounded frame per command or active cycle and syncs it when required. The dispatcher can then release the response. A write or sync failure disables later executions and begins shutdown. [Format, replay and durability](persistence.md)
+
 ## Phase 7D active expiration
 
 Storage keeps the inline deadline and indexes every volatile record in a `BTreeMap<NonZeroU64, BTreeSet<Vec<u8>>>`. Each bucket represents one deadline. The inner set orders binary keys and owns one copy of each indexed key. Changing a deadline moves the copy, and removing a deadline removes its index entry and any empty bucket. Storage keeps the data and index together through exclusive access.
@@ -117,7 +121,7 @@ For example, `INCR k` on `abc` adds a command error and a failed mutation. `INCR
 
 The [formatter](../src/command/info.rs) matches the bulk section arguments as ASCII case-insensitive byte slices. The dispatcher checks every argument type first, even after an ALL selector. Four flags record the union of requested sections. Unknown names, including binary data, never appear in the result. No arguments, DEFAULT, ALL and EVERYTHING all select the four available sections. Unsupported-only requests produce `$0\r\n\r\n`.
 
-The network output order is Server, Clients, Memory, Stats and Keyspace. Standalone dispatch omits Clients because it has no live listener. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 reports physical keys and stored deadlines. Unvisited due records still count. `avg_ttl=0` appears only without deadlines. INFO STATS distinguishes expired and lazy removals from explicit client mutations.
+The network output order is Server, Clients, Memory, Stats, Keyspace and Persistence. Standalone dispatch omits Clients because it has no live listener. Each heading is `# Name\r\n`. Each field ends with CRLF, and one additional CRLF separates sections. The encoder adds the outer bulk length and terminator. For an empty database, `INFO KEYSPACE` has the exact wire representation `$12\r\n# Keyspace\r\n\r\n`. Otherwise db0 reports physical keys and stored deadlines. Unvisited due records still count. `avg_ttl=0` appears only without deadlines. INFO STATS distinguishes expired and lazy removals from explicit client mutations.
 
 `std::fmt::Write` appends fields into one String. `into_bytes` transfers that allocation into the bulk frame. The encoder then writes the response to its reusable connection buffer. Selection costs O(S) for S section arguments. Request decoding also processes the incoming bytes. Formatting costs O(B) time and space for B report bytes. The fixed field set and bounded numeric widths bound B independently of stored keys, payload lengths and repeated selectors. The storage snapshot and key count take O(1) time and space. No keys or payloads are traversed.
 
@@ -309,7 +313,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. There is no disk persistence, eviction or enforced dataset memory budget.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. AOF recovery is optional. There is no eviction or enforced dataset memory budget.
 
 ### Verification
 
@@ -458,7 +462,7 @@ These lookup estimates assume ordinary collision rates. A single operation can c
 
 Memory includes table capacity, bookkeeping, key and value descriptors, and each vector's allocated capacity including spare bytes. Old and new payloads may coexist during replacement. Dropping an owned byte vector releases its buffer to the allocator. [Removing entries or clearing the map](https://doc.rust-lang.org/std/collections/struct.HashMap.html#method.clear) does not imply that the table shrinks or that the operating system reclaims memory immediately. Dropping the store also releases its table.
 
-There is no store-level size limit, persistence or synchronization. The command layer enforces its own [value limit](#enforcing-a-stored-value-limit) independently of decoder limits. The command layer borrows the store for each request. New data types can extend `Value`, and eviction metadata could join the existing deadline in `Entry`.
+The standalone store has no enforced size limit or synchronization. The server owns the optional journal. The command layer enforces its own [value limit](#enforcing-a-stored-value-limit) independently of decoder limits. The command layer borrows the store for each request. New data types can extend `Value`, and eviction metadata could join the existing deadline in `Entry`.
 
 ### Storage verification
 
@@ -651,7 +655,7 @@ Validation adds a traversal but skips scanning bulk payloads. For a frame with N
 
 ## Future ownership and concurrency
 
-The current thread-per-connection design needs resource limits and a shutdown policy. A future asynchronous transport could retain the same private socket and decoder ownership. Keep command execution synchronous and release shared access before any wait for network or disk I/O. Future persistence or replication will need a defined mutation order. Evaluate contention with measurements before changing the locking strategy.
+The current thread-per-connection design needs resource limits and a shutdown policy. A future asynchronous transport could retain the same private socket and decoder ownership. Release shared access before socket I/O. Synchronous AOF writes use the database execution boundary to preserve mutation order. Evaluate contention with measurements before changing the locking strategy.
 
 ## Proposed directory structure
 

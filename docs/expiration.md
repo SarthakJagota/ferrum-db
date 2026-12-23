@@ -68,7 +68,7 @@ The primary map still owns one inline `Option<NonZeroU64>` deadline per entry. T
 
 Let D be the number of distinct deadlines, B the number of keys sharing the deadline and K the length of a key. Insertion, replacement and removal use O(log(D + 1) + log(B + 1)) tree work in comparisons. Comparing binary keys can cost O(K). Popping each due record also hashes its K bytes for the primary map lookup. A no-op cycle checks only the first deadline. A bounded cycle does at most one successful pop per removal and one additional head check. Snapshot counters remain O(1). The extra space is O(volatile keys + distinct deadlines + indexed key bytes). [Rust collections performance](https://doc.rust-lang.org/std/collections/index.html)
 
-Replacing a deadline moves the old index key allocation to the new bucket. PERSIST, ordinary SET, DEL, clear, and lazy and active cleanup all remove obsolete entries. KEEPTTL reuses the existing index entry. Recreating a key cannot inherit an old deadline. Equal deadlines are processed in binary key order. Future persistence can reconstruct the index from stored deadlines. Future eviction can reuse the same removal path as DEL.
+Replacing a deadline moves the old index key allocation to the new bucket. PERSIST, ordinary SET, DEL, clear, and lazy and active cleanup all remove obsolete entries. KEEPTTL reuses the existing index entry. Recreating a key cannot inherit an old deadline. Equal deadlines are processed in binary key order. AOF recovery reconstructs the index from stored deadlines. Future eviction can reuse the same removal path as DEL.
 
 ## Clock and execution boundary
 
@@ -153,7 +153,7 @@ For comparable key sizes and normal hash distribution, ordinary operations use a
 
 For B requested positions and H total key bytes, EXISTS, DEL, MGET and MSET cost expected O(B + H) for primary map work. MGET has O(B) result references and up to two passes, plus the bytes copied for a successful response. Deadline updates and removals add the index costs described above. Expiration uses O(1) temporary bookkeeping per command. DBSIZE and the storage snapshot are O(1) in key count.
 
-Due keys can occupy memory until a scheduled batch or a lazy access reaches them. Deletion latency depends on batch size, interval, backlog and execution contention. When active cleanup is disabled, an unvisited record can remain indefinitely. Persistence and eviction are future work.
+Due keys can occupy memory until a scheduled batch or a lazy access reaches them. Deletion latency depends on batch size, interval, backlog and execution contention. When active cleanup is disabled, an unvisited record can remain indefinitely. AOF replays absolute deadlines and filters due final entries before maintenance begins. Eviction is future work. [Recovery and clock behavior](persistence.md#startup-and-recovery)
 
 
 ## Observed demonstration and measurement
@@ -206,7 +206,7 @@ The deterministic stress suite kept exactly one current index entry through 100,
 
 The mixed TCP test combined GET, MGET, MSET, APPEND, deadline refresh, PERSIST and deletion/recreation while active expiration ran. With both engines, 130 due records were counted exactly once. At most one was lazily removed by the competing GET. Once the physical count fell, concurrent INCR calls returned 1 through 4 and a SET NX competition produced one winner. [Concurrency and shutdown coverage](concurrency.md#expiration-under-concurrent-traffic)
 
-The audit found no production correctness defect in these paths. Active removal consumes the index entry before removing the primary value. The foreground removal helper updates both collections together. Both update the same accounting. Deadline persistence would need to preserve the ordering of these effects. [Persistence proposal](persistence-design.md)
+The audit found no production correctness defect in these paths. Active removal consumes the index entry before removing the primary value. The foreground removal helper updates both collections together. Both update the same accounting. Phase 8A records these effects in the database execution order. [Persistence design](persistence-design.md)
 
 ## Phase 7E focused release measurements
 

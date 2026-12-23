@@ -1,5 +1,9 @@
 # How FerrumDB serves concurrent clients
 
+## AOF ordering across engines
+
+When AOF is enabled, the mutex guard or dedicated owner retains exclusive access through effect collection, append and the configured sync. Network encoding and writes happen afterward. No later request can inspect tentative state after an AOF failure. Active expiration uses the same journal order as commands. Graceful shutdown drains admitted work, joins maintenance and calls the final file sync before releasing the journal lock. Disk stalls therefore delay commands and can outlast a socket grace period. [Write ordering and durability](persistence.md#execution-and-visibility)
+
 ## Command time and lazy cleanup
 
 The [expiration clock](expiration.md) belongs to the store. Keyed operations sample it only when deadlines exist. The mutex worker has already acquired the guard and the dedicated owner has already dequeued the request. Queue and lock wait time therefore count toward expiration. One sample covers all keys, conditions, length checks and dependent changes in that command. Separate commands in a pipeline can cross a deadline.
