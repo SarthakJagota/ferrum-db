@@ -37,8 +37,9 @@ def server_args(engine, directory, policy, recovery, expiry_interval=None):
 
 
 @contextmanager
-def server(engine, directory, policy, *, recovery="strict", crash=False, expiry_interval=None):
-    args = server_args(engine, directory, policy, recovery, expiry_interval)
+def server(engine, directory, policy, *, recovery="strict", crash=False, expiry_interval=None,
+           options=()):
+    args = [*server_args(engine, directory, policy, recovery, expiry_interval), *options]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           cwd=directory, text=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
