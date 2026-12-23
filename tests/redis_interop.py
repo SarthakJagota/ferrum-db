@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import redis
@@ -266,10 +267,42 @@ def verify_idle(port):
         check("Admitted including reconnect", observer.info("clients")["ferrumdb_admitted_connections"], 3)
 
 
+def verify_persistence(engine):
+    with TemporaryDirectory(prefix="ferrumdb-redis-interop-") as directory:
+        path = str(Path(directory) / "redis-py.aof")
+        queue_options = ("--queue-capacity", "1") if engine == "dedicated" else ()
+        options = (*queue_options, "--appendonly", "yes", "--aof-file", path,
+                   "--appendfsync", "always", "--aof-recovery", "strict")
+
+        def connect(port):
+            return redis.Redis(host="127.0.0.1", port=port, protocol=2, driver_info=None,
+                               max_connections=1, socket_timeout=5, socket_connect_timeout=5)
+
+        with local_server(engine, *options) as (port, version):
+            verify(port, version)
+            with connect(port) as client:
+                check("Persistent binary batch", client.mset({b"\0\xff": b"\r\n\0", b"other": b"data"}), True)
+                check("Persistent expiration change", client.pexpire(b"other", 60_000), True)
+                before = client.pttl(b"other")
+                stats = client.info("persistence")
+                check("Persistence policy", stats["ferrumdb_aof_fsync_policy"], "always")
+                check("Synchronized before ACK", stats["ferrumdb_aof_unsynced_records"], 0)
+
+        with local_server(engine, *options) as (port, _):
+            with connect(port) as client:
+                check("Binary batch recovered", client.mget(b"\0\xff", b"other"), [b"\r\n\0", b"data"])
+                after = client.pttl(b"other")
+                check("Absolute deadline recovered", 0 < after <= before <= 60_000, True)
+                recovered = client.info("persistence")
+                check("Replay count", recovered["ferrumdb_aof_replayed_records"],
+                      stats["ferrumdb_aof_records_written"])
+
+
 if __name__ == "__main__":
     for selected in ("mutex", "dedicated"):
         with local_server(selected) as (tcp_port, package_version):
             verify(tcp_port, package_version)
         with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
             verify_idle(tcp_port)
+        verify_persistence(selected)
     print("All 21 FerrumDB commands verified on both engines. Isolated servers stopped.")

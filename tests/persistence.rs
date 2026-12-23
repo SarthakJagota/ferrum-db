@@ -1,52 +1,24 @@
 //! Exercise real RESP2 clients and restart isolated journals on both engines.
 use ferrumdb::persistence::{AofConfig, FsyncPolicy};
-use ferrumdb::protocol::{Frame, IncrementalDecoder, encode};
+use ferrumdb::protocol::Frame;
 use ferrumdb::server::{Engine, Phase, Server, ServerConfig, ShutdownHandle, ShutdownOutcome};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    mpsc,
-};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const LIMIT: Duration = Duration::from_secs(8);
+#[path = "support/persistence.rs"]
+mod support;
+use support::{Client, LIMIT, Scratch, bulk, metric};
 const ENGINES: [Engine; 2] = [Engine::Mutex, Engine::Dedicated { queue_capacity: 1 }];
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        fs::create_dir_all("target").unwrap();
-        loop {
-            let path = PathBuf::from(format!(
-                "target/aof-integration-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("{e}"),
-            }
-        }
-    }
-
-    fn config(&self, policy: FsyncPolicy) -> AofConfig {
-        AofConfig {
-            path: self.0.join("restart.aof"),
-            policy,
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("restart.aof"));
-        let _ = fs::remove_dir(&self.0);
+fn journal(fixture: &Scratch, policy: FsyncPolicy) -> AofConfig {
+    AofConfig {
+        path: fixture.journal(),
+        policy,
+        recovery: Default::default(),
     }
 }
 
@@ -89,14 +61,7 @@ impl Running {
     }
 
     fn client(&self) -> Client {
-        let socket = TcpStream::connect_timeout(&self.address, LIMIT).unwrap();
-        socket.set_read_timeout(Some(LIMIT)).unwrap();
-        socket.set_write_timeout(Some(LIMIT)).unwrap();
-        socket.set_nodelay(true).unwrap();
-        Client {
-            socket: BufReader::new(socket),
-            decoder: IncrementalDecoder::new(),
-        }
+        Client::connect(self.address)
     }
 
     fn finish(mut self) {
@@ -125,61 +90,6 @@ impl Drop for Running {
     }
 }
 
-struct Client {
-    socket: BufReader<TcpStream>,
-    decoder: IncrementalDecoder,
-}
-impl Client {
-    fn call(&mut self, args: &[&[u8]]) -> Frame {
-        let request = Frame::Array(args.iter().map(|bytes| bulk(bytes)).collect());
-        let mut wire = Vec::new();
-        encode(&request, &mut wire).unwrap();
-        self.socket.get_mut().write_all(&wire).unwrap();
-        loop {
-            let bytes = self.socket.fill_buf().unwrap();
-            assert!(!bytes.is_empty(), "connection closed before response");
-            let (used, frame) = self.decoder.feed(bytes).unwrap();
-            self.socket.consume(used);
-            if let Some(frame) = frame {
-                return frame;
-            }
-        }
-    }
-
-    fn ok(&mut self, args: &[&[u8]]) {
-        assert_eq!(
-            self.call(args),
-            Frame::SimpleString("OK".into()),
-            "{args:?}"
-        );
-    }
-
-    fn int(&mut self, args: &[&[u8]], expected: i64) {
-        assert_eq!(self.call(args), Frame::Integer(expected), "{args:?}");
-    }
-
-    fn info(&mut self, section: &[u8]) -> String {
-        let Frame::BulkString(text) = self.call(&[b"INFO", section]) else {
-            panic!("expected INFO")
-        };
-        String::from_utf8(text).unwrap()
-    }
-}
-
-fn bulk(bytes: &[u8]) -> Frame {
-    Frame::BulkString(bytes.to_vec())
-}
-
-fn metric(text: &str, name: &str) -> u64 {
-    text.lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(field, _)| *field == name)
-        .unwrap_or_else(|| panic!("missing {name} in {text}"))
-        .1
-        .parse()
-        .unwrap()
-}
-
 fn time_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -202,7 +112,7 @@ fn restart_preserves_applied_results_binary_data_and_absolute_deadlines() {
         .zip([FsyncPolicy::Always, FsyncPolicy::No])
     {
         let tmp = Scratch::new();
-        let aof = tmp.config(policy);
+        let aof = journal(&tmp, policy);
         let cfg = config(engine, false);
         let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
         let mut client = first.client();
@@ -306,15 +216,18 @@ fn restart_preserves_applied_results_binary_data_and_absolute_deadlines() {
             91
         );
         let recovered = client.info(b"PERSISTENCE");
-        assert_eq!(metric(&recovered, "aof_current_size"), size);
-        assert_eq!(metric(&recovered, "ferrumdb_aof_records_written"), 0);
+        let recovered_size = metric(&recovered, "aof_current_size");
+        assert!(recovered_size > size);
+        assert_eq!(metric(&recovered, "ferrumdb_aof_records_written"), 1);
+        assert_eq!(metric(&recovered, "ferrumdb_aof_recovery_expirations"), 1);
+        assert_eq!(metric(&recovered, "ferrumdb_aof_recovery_records"), 1);
         assert_eq!(
             metric(&recovered, "ferrumdb_aof_replayed_records"),
             metric(&state, "ferrumdb_aof_records_written")
         );
         assert!(!recovered.contains(&aof.path.to_string_lossy().to_string()));
         second.finish();
-        assert_eq!(fs::metadata(&aof.path).unwrap().len(), size);
+        assert_eq!(fs::metadata(&aof.path).unwrap().len(), recovered_size);
     }
 }
 
@@ -322,7 +235,7 @@ fn restart_preserves_applied_results_binary_data_and_absolute_deadlines() {
 fn active_expiration_is_journaled_without_key_access_on_both_engines() {
     for engine in ENGINES {
         let tmp = Scratch::new();
-        let aof = tmp.config(FsyncPolicy::No);
+        let aof = journal(&tmp, FsyncPolicy::No);
         let cfg = config(engine, true);
         let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
         let mut client = first.client();
@@ -364,7 +277,7 @@ fn active_expiration_is_journaled_without_key_access_on_both_engines() {
 fn incomplete_or_damaged_mset_record_prevents_startup_without_changing_file() {
     for engine in ENGINES {
         let tmp = Scratch::new();
-        let aof = tmp.config(FsyncPolicy::No);
+        let aof = journal(&tmp, FsyncPolicy::No);
         let cfg = config(engine, false);
         let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
         let mut client = first.client();
@@ -425,7 +338,7 @@ fn disabled_subprocess_reports_disabled_and_creates_no_default_file() {
 fn concurrent_writes_replay_in_database_order_on_both_engines() {
     for engine in ENGINES {
         let tmp = Scratch::new();
-        let aof = tmp.config(FsyncPolicy::No);
+        let aof = journal(&tmp, FsyncPolicy::No);
         let cfg = config(engine, false);
         let live = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
         let mut observed = thread::scope(|scope| {
