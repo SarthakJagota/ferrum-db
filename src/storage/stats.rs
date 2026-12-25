@@ -46,8 +46,14 @@ pub struct StorageStats {
     pub successful_deletions: u64,
     /// Conditional writes that did not satisfy their precondition.
     pub rejected_conditional_writes: u64,
-    /// Mutations that returned a storage error.
+    /// Mutations that returned a non-budget storage error.
     pub failed_mutations: u64,
+    /// Logical dataset limit in bytes. Zero means unlimited.
+    pub maxmemory: usize,
+    /// Rejected writes under the noeviction policy.
+    pub memory_rejections: u64,
+    /// Due keys reclaimed while attempting a write under pressure.
+    pub memory_pressure_expirations: u64,
 }
 
 impl StorageStats {
@@ -59,6 +65,15 @@ impl StorageStats {
     /// Logical key and payload bytes.
     pub fn dataset_bytes(&self) -> usize {
         self.key_bytes + self.value_bytes
+    }
+
+    /// Remaining logical budget. Zero also represents the unlimited sentinel.
+    pub fn available_memory_bytes(&self) -> usize {
+        self.maxmemory.saturating_sub(self.dataset_bytes())
+    }
+
+    pub fn memory_over_budget(&self) -> bool {
+        self.maxmemory != 0 && self.dataset_bytes() > self.maxmemory
     }
 
     /// Combined byte capacity of all retained key and payload vectors.
@@ -96,6 +111,9 @@ impl Store {
             successful_deletions: a.deletions,
             rejected_conditional_writes: a.rejected,
             failed_mutations: a.failed,
+            maxmemory: self.memory.limit,
+            memory_rejections: self.memory.rejections,
+            memory_pressure_expirations: a.pressure,
         }
     }
 }
@@ -111,6 +129,7 @@ pub(super) struct Accounting {
     expired: u64,
     lazy: u64,
     active: u64,
+    pressure: u64,
     pub(super) expiration_cycles: u64,
     pub(super) expiration_clock_errors: u64,
     writes: u64,
@@ -182,6 +201,10 @@ impl Accounting {
     }
 
     // Separate from per-key updates so mset observes only its final state.
+    pub(super) fn dataset_bytes(&self) -> usize {
+        self.keys.len + self.values.len
+    }
+
     pub(super) fn observe_peak(&mut self) {
         self.peak = self.peak.max(self.keys.len + self.values.len);
     }
@@ -195,6 +218,10 @@ impl Accounting {
             super::Removal::Lazy => {
                 self.record_expiration();
                 self.lazy = self.lazy.saturating_add(1);
+            }
+            super::Removal::MemoryPressure => {
+                self.record_expiration();
+                self.pressure = self.pressure.saturating_add(1);
             }
             super::Removal::Active => {
                 self.record_expiration();

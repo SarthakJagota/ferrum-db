@@ -1,6 +1,6 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
 use super::deadlines::DeadlineIndex;
-use super::{Batch, Effect, Entry, Store, Value, write_entry};
+use super::{Batch, Effect, Entry, StorageError, Store, Value, write_entry};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -76,6 +76,17 @@ pub(crate) enum SetCondition {
     IfPresent,
 }
 
+pub(crate) enum SetError {
+    Time(TimeError),
+    Memory(StorageError),
+}
+
+impl From<TimeError> for SetError {
+    fn from(error: TimeError) -> Self {
+        Self::Time(error)
+    }
+}
+
 pub(crate) enum SetExpiry {
     Clear,
     Keep,
@@ -121,11 +132,13 @@ fn update_deadline(
     entry.expires_at = deadline;
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Removal {
     Explicit,
     Immediate,
     Lazy,
     Active,
+    MemoryPressure,
 }
 
 impl Entry {
@@ -164,10 +177,10 @@ impl Store {
             }
         };
         self.accounting.expiration_cycles = self.accounting.expiration_cycles.saturating_add(1);
-        Ok(self.expire_due_at(now, budget))
+        Ok(self.expire_due_at(now, budget, Removal::Active))
     }
 
-    fn expire_due_at(&mut self, now: u64, budget: usize) -> usize {
+    pub(super) fn expire_due_at(&mut self, now: u64, budget: usize, cause: Removal) -> usize {
         let mut removed = 0;
         while removed < budget && self.effects.as_ref().is_none_or(Batch::can_add_removal) {
             let Some((deadline, key)) = self.deadlines.pop_due(now) else {
@@ -181,7 +194,7 @@ impl Store {
             if let Some(batch) = &mut self.effects {
                 batch.push(Effect::Delete(&stored));
             }
-            self.accounting.removed(&stored, &entry, Removal::Active);
+            self.accounting.removed(&stored, &entry, cause);
             removed += 1;
         }
         removed
@@ -236,11 +249,11 @@ impl Store {
         value: Value,
         condition: SetCondition,
         expiry: SetExpiry,
-    ) -> Result<bool, TimeError> {
+    ) -> Result<bool, SetError> {
         let (now, proposed) = match expiry {
             SetExpiry::After(ms) | SetExpiry::At(ms) => {
                 if ms <= 0 {
-                    return Err(TimeError::DeadlineOutOfRange);
+                    return Err(TimeError::DeadlineOutOfRange.into());
                 }
                 let now = self.clock.now()?;
                 let deadline = if matches!(expiry, SetExpiry::After(_)) {
@@ -256,7 +269,13 @@ impl Store {
                         .entries
                         .get(key.as_slice())
                         .is_some_and(|e| e.expires_at.is_some());
-                let now = has_deadline.then(|| self.clock.now()).transpose()?;
+                let now = if has_deadline {
+                    Some(self.clock.now()?)
+                } else if self.memory.limit != 0 {
+                    self.operation_time()
+                } else {
+                    None
+                };
                 (now, None)
             }
         };
@@ -288,6 +307,8 @@ impl Store {
         } else {
             proposed
         };
+        self.check_value_memory(&key, value.len(), now)
+            .map_err(SetError::Memory)?;
         write_entry(
             self.entries.entry(key),
             value,
@@ -478,7 +499,7 @@ impl Store {
     pub(crate) fn discard_image_expirations(&mut self, now: Option<u64>) {
         debug_assert!(self.effects.is_none());
         if let Some(time) = now {
-            self.expire_due_at(time, usize::MAX);
+            self.expire_due_at(time, usize::MAX, Removal::Active);
         }
     }
 
@@ -488,7 +509,7 @@ impl Store {
 
     pub(crate) fn recovery_expiration_batch(&mut self, now: u64) -> (usize, Batch) {
         self.begin_effects();
-        let removed = self.expire_due_at(now, usize::MAX);
+        let removed = self.expire_due_at(now, usize::MAX, Removal::Active);
         (removed, self.end_effects())
     }
 

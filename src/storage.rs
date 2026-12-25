@@ -54,6 +54,7 @@ pub(crate) mod expiration;
 use deadlines::DeadlineIndex;
 use expiration::{Clock, Removal};
 use std::num::NonZeroU64;
+mod memory;
 mod stats;
 mod strings;
 use stats::Accounting;
@@ -81,6 +82,8 @@ pub struct Store {
     accounting: Accounting,
     clock: Clock,
     effects: Option<Batch>,
+    pressure_effects: Option<Batch>,
+    memory: memory::MemoryBudget,
 }
 
 // Commit a single pair through an already located slot. The caller records
@@ -128,6 +131,18 @@ impl Store {
     /// Insert a value, returning the previous value if the key was present.
     pub fn set(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
         self.expire_if_needed(&key, self.operation_time());
+        self.set_live(key, value)
+    }
+
+    pub(crate) fn try_set(&mut self, key: Vec<u8>, value: Value) -> Result<(), StorageError> {
+        let now = self.operation_time();
+        self.expire_if_needed(&key, now);
+        self.check_value_memory(&key, value.len(), now)?;
+        self.set_live(key, value);
+        Ok(())
+    }
+
+    fn set_live(&mut self, key: Vec<u8>, value: Value) -> Option<Value> {
         let old = write_entry(
             self.entries.entry(key),
             value,
@@ -190,7 +205,10 @@ impl Store {
 
     /// Apply complete pairs in order under one exclusive borrow. Last write wins.
     pub fn mset(&mut self, pairs: Vec<(Vec<u8>, Value)>) {
-        let now = self.operation_time();
+        self.apply_mset(pairs, self.operation_time());
+    }
+
+    fn apply_mset(&mut self, pairs: Vec<(Vec<u8>, Value)>, now: Option<u64>) {
         for (key, value) in pairs {
             self.expire_if_needed(&key, now);
             write_entry(

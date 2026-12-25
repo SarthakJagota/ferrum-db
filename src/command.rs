@@ -125,6 +125,7 @@ fn storage_error(error: StorageError) -> Frame {
         StorageError::InvalidInteger => "ERR value is not an integer or out of range",
         StorageError::IntegerOverflow => "ERR increment or decrement would overflow",
         StorageError::LengthOverflow => "ERR string length exceeds limit",
+        StorageError::OutOfMemory => "OOM command not allowed when used memory > 'maxmemory'.",
     };
     Frame::Error(message.into())
 }

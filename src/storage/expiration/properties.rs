@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 const KEYS: [&[u8]; 4] = [b"", b"counter", b"\0", b"\xff\0"];
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Record {
     bytes: Vec<u8>,
     deadline: Option<u64>,
@@ -39,6 +39,9 @@ struct Model {
     rejected: u64,
     failures: u64,
     peak: usize,
+    budget: usize,
+    oom: u64,
+    pressure: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +92,44 @@ fn integer(bytes: &[u8]) -> Result<i64, StorageError> {
 }
 
 impl Model {
+    fn admit(&mut self, mut planned: [Option<Record>; 4]) -> bool {
+        let bytes = |slots: &[Option<Record>; 4]| {
+            slots
+                .iter()
+                .zip(KEYS)
+                .filter_map(|(record, key)| record.as_ref().map(|r| key.len() + r.bytes.len()))
+                .sum::<usize>()
+        };
+        let fits = |current, next| self.budget == 0 || next <= self.budget || next <= current;
+        if !fits(bytes(&self.slots), bytes(&planned)) {
+            // This independent model has four slots, fewer than the pressure
+            // batch cap. Scan the slots instead of using the deadline index.
+            for (index, slot) in self.slots.iter_mut().enumerate() {
+                if slot
+                    .as_ref()
+                    .and_then(|r| r.deadline)
+                    .is_some_and(|due| due <= self.now)
+                {
+                    *slot = None;
+                    planned[index] = None;
+                    self.pressure += 1;
+                }
+            }
+            if !fits(bytes(&self.slots), bytes(&planned)) {
+                self.oom += 1;
+                return false;
+            }
+        }
+        self.slots = planned;
+        true
+    }
+
+    fn put(&mut self, index: usize, record: Record) -> bool {
+        let mut planned = self.slots.clone();
+        planned[index] = Some(record);
+        self.admit(planned)
+    }
+
     fn touch(&mut self, i: usize) {
         if self.slots[i]
             .as_ref()
@@ -148,7 +189,21 @@ impl Model {
         assert_eq!(stats.lazy_expirations, self.lazy);
         assert_eq!(stats.active_expirations, self.active);
         assert_eq!(stats.expiration_cycles, self.cycles);
-        assert_eq!(stats.expired_keys, self.lazy + self.immediate + self.active);
+        assert_eq!(
+            stats.expired_keys,
+            self.lazy + self.immediate + self.active + self.pressure
+        );
+        assert_eq!(stats.memory_pressure_expirations, self.pressure);
+        assert_eq!(stats.memory_rejections, self.oom);
+        assert_eq!(stats.maxmemory, self.budget);
+        assert_eq!(
+            stats.available_memory_bytes(),
+            self.budget.saturating_sub(key_bytes + value_bytes)
+        );
+        assert_eq!(
+            stats.memory_over_budget(),
+            self.budget != 0 && key_bytes + value_bytes > self.budget
+        );
         let mut expected_index: Vec<_> = self
             .slots
             .iter()
@@ -209,20 +264,7 @@ fn expiration_histories_match_model() {
         ))),
         ..ProptestConfig::default()
     };
-    let histories = vec(
-        (
-            operation(),
-            0..4usize,
-            0..4usize,
-            0..12u64,
-            any::<i64>(),
-            prop_oneof![
-                vec(any::<u8>(), 0..9),
-                any::<i64>().prop_map(|n| n.to_string().into_bytes())
-            ],
-        ),
-        1..=120,
-    );
+    let histories = histories();
     let history_count = Cell::new(0);
     let operation_count = Cell::new(0);
     let shortest = Cell::new(usize::MAX);
@@ -230,7 +272,7 @@ fn expiration_histories_match_model() {
     TestRunner::new(config)
         .run(&histories, |steps| {
             let count = steps.len();
-            check_history(steps);
+            check_history(steps, 0);
             history_count.set(history_count.get() + 1);
             operation_count.set(operation_count.get() + count);
             shortest.set(shortest.get().min(count));
@@ -247,6 +289,69 @@ fn expiration_histories_match_model() {
     );
 }
 
+fn histories() -> impl Strategy<Value = Vec<Step>> {
+    vec(
+        (
+            operation(),
+            0..4usize,
+            0..4usize,
+            0..12u64,
+            any::<i64>(),
+            prop_oneof![
+                vec(any::<u8>(), 0..9),
+                any::<i64>().prop_map(|n| n.to_string().into_bytes())
+            ],
+        ),
+        1..=120,
+    )
+}
+
+#[test]
+fn memory_budget_histories_match_expiration_model() {
+    const SEED: u64 = 9012026;
+    const CASES: u32 = 5000;
+    let config = ProptestConfig {
+        cases: CASES,
+        rng_seed: RngSeed::Fixed(SEED),
+        source_file: Some(file!()),
+        failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
+            "proptest-regressions",
+        ))),
+        ..ProptestConfig::default()
+    };
+    let count = Cell::new(0);
+    let operations = Cell::new(0);
+    let oom = Cell::new(0);
+    let expired = Cell::new(0);
+    TestRunner::new(config)
+        .run(&(0..81usize, histories()), |(budget, steps)| {
+            count.set(count.get() + 1);
+            operations.set(operations.get() + steps.len());
+            let (rejected, pressure) = check_history(steps, budget);
+            oom.set(oom.get() + rejected);
+            expired.set(expired.get() + pressure);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count.get(), CASES);
+    assert!(oom.get() > 0 && expired.get() > 0);
+    println!(
+        "seed={SEED} histories={} operations={} memory_rejections={} pressure_expirations={}",
+        count.get(),
+        operations.get(),
+        oom.get(),
+        expired.get()
+    );
+}
+
+fn write_reply(applied: bool) -> Frame {
+    if applied {
+        Frame::SimpleString("OK".into())
+    } else {
+        Frame::Error("OOM command not allowed when used memory > 'maxmemory'.".into())
+    }
+}
+
 fn command(store: &mut Store, args: impl IntoIterator<Item = Vec<u8>>) -> Frame {
     execute(
         Frame::Array(args.into_iter().map(Frame::BulkString).collect()),
@@ -254,10 +359,14 @@ fn command(store: &mut Store, args: impl IntoIterator<Item = Vec<u8>>) -> Frame 
     )
 }
 
-fn check_history(steps: Vec<Step>) {
+fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
     use Op::*;
-    let mut m = Model::default();
+    let mut m = Model {
+        budget,
+        ..Model::default()
+    };
     let mut s = Store::new();
+    s.set_memory_limit(budget);
     let clock = s.manual_clock(0, 0);
     for (op, i, j, delta, amount, data) in steps {
         let key = KEYS[i];
@@ -317,22 +426,21 @@ fn check_history(steps: Vec<Step>) {
                 assert_eq!(s.set_expiry(key, expiry), Ok(m.lifetime(i)));
             }
             Set | Nx | Xx => {
-                let value = Value::String(data.clone());
+                let mut args = vec![b"SET".to_vec(), key.to_vec(), data.clone()];
                 match op {
-                    Set => assert_eq!(
-                        s.set(key.to_vec(), value),
-                        m.slots[i].take().map(|r| Value::String(r.bytes))
-                    ),
-                    Nx => assert_eq!(s.set_if_absent(key.to_vec(), value), !present),
-                    Xx => assert_eq!(s.set_if_present(key.to_vec(), value), present),
-                    _ => unreachable!(),
+                    Nx => args.push(b"NX".to_vec()),
+                    Xx => args.push(b"XX".to_vec()),
+                    _ => {}
                 }
-                if matches!(op, Set) || matches!(op, Xx) == present {
-                    m.slots[i] = Some(Record::new(data));
-                    m.writes += 1;
+                let expected = if matches!(op, Set) || matches!(op, Xx) == present {
+                    let applied = m.put(i, Record::new(data));
+                    m.writes += u64::from(applied);
+                    write_reply(applied)
                 } else {
                     m.rejected += 1;
-                }
+                    Frame::NullBulkString
+                };
+                assert_eq!(command(&mut s, args), expected);
             }
             SetEx | SetPx | SetExat | SetPxat | SetKeep => {
                 let mut args = vec![b"SET".to_vec(), key.to_vec(), data.clone()];
@@ -375,29 +483,27 @@ fn check_history(steps: Vec<Step>) {
                     }
                     _ => unreachable!(),
                 };
-                if applied {
-                    m.writes += 1;
-                    if deadline.is_some_and(|deadline| deadline <= m.now) {
+                let expected = if applied {
+                    let wrote = if deadline.is_some_and(|deadline| deadline <= m.now) {
                         m.slots[i] = None;
                         m.immediate += 1;
+                        true
                     } else {
-                        m.slots[i] = Some(Record {
-                            bytes: data,
-                            deadline,
-                        });
-                    }
+                        m.put(
+                            i,
+                            Record {
+                                bytes: data,
+                                deadline,
+                            },
+                        )
+                    };
+                    m.writes += u64::from(wrote);
+                    write_reply(wrote)
                 } else {
                     m.rejected += 1;
-                }
-                let reply = command(&mut s, args);
-                assert_eq!(
-                    reply,
-                    if applied {
-                        Frame::SimpleString("OK".into())
-                    } else {
-                        Frame::NullBulkString
-                    }
-                );
+                    Frame::NullBulkString
+                };
+                assert_eq!(command(&mut s, args), expected);
             }
             Expire | Pexpire => {
                 let duration = delta as i64 - 3;
@@ -483,16 +589,15 @@ fn check_history(steps: Vec<Step>) {
                 }
             }
             Mset => {
-                let pairs = [i, j, i]
-                    .into_iter()
-                    .zip([vec![], vec![255], data])
-                    .map(|(index, v)| {
-                        m.slots[index] = Some(Record::new(v.clone()));
-                        (KEYS[index].to_vec(), Value::String(v))
-                    })
-                    .collect();
-                s.mset(pairs);
-                m.writes += 3;
+                let mut planned = m.slots.clone();
+                let mut args = vec![b"MSET".to_vec()];
+                for (index, value) in [i, j, i].into_iter().zip([vec![], vec![255], data]) {
+                    args.extend([KEYS[index].to_vec(), value.clone()]);
+                    planned[index] = Some(Record::new(value));
+                }
+                let applied = m.admit(planned);
+                m.writes += if applied { 3 } else { 0 };
+                assert_eq!(command(&mut s, args), write_reply(applied));
             }
             Delete => {
                 let count = [i, j, i]
@@ -510,10 +615,16 @@ fn check_history(steps: Vec<Step>) {
                     .count()
             ),
             Append => {
-                let r = m.slots[i].get_or_insert_with(|| Record::new(vec![]));
-                r.bytes.extend_from_slice(&data);
-                assert_eq!(s.append(key.to_vec(), data), Ok(r.bytes.len()));
-                m.writes += 1;
+                let mut planned = m.slots[i].clone().unwrap_or_else(|| Record::new(vec![]));
+                planned.bytes.extend_from_slice(&data);
+                let len = planned.bytes.len();
+                let expected = if m.put(i, planned) {
+                    m.writes += 1;
+                    Ok(len)
+                } else {
+                    Err(StorageError::OutOfMemory)
+                };
+                assert_eq!(s.append(key.to_vec(), data), expected);
             }
             Add | Subtract => {
                 let subtract = matches!(op, Subtract);
@@ -530,16 +641,31 @@ fn check_history(steps: Vec<Step>) {
                 } else {
                     s.incr_by(key.to_vec(), amount)
                 };
+                let expected = match expected {
+                    Ok(n) => {
+                        let deadline = m.slots[i].as_ref().and_then(|entry| entry.deadline);
+                        if m.put(
+                            i,
+                            Record {
+                                bytes: n.to_string().into_bytes(),
+                                deadline,
+                            },
+                        ) {
+                            m.writes += 1;
+                            Ok(n)
+                        } else {
+                            Err(StorageError::OutOfMemory)
+                        }
+                    }
+                    Err(error) => {
+                        m.failures += 1;
+                        Err(error)
+                    }
+                };
                 assert_eq!(result, expected);
-                if let Ok(n) = expected {
-                    m.slots[i].get_or_insert_with(|| Record::new(vec![])).bytes =
-                        n.to_string().into_bytes();
-                    m.writes += 1;
-                } else {
-                    m.failures += 1;
-                }
             }
         }
         m.check(&s);
     }
+    (m.oom, m.pressure)
 }

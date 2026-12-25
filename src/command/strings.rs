@@ -4,7 +4,7 @@ use std::vec::IntoIter;
 
 use super::{MAX_STRING_SIZE, expiration::time_error, storage_error, wrong_arity};
 use crate::protocol::{Frame, bulk_array_size};
-use crate::storage::expiration::{SetCondition, SetExpiry, TimeError};
+use crate::storage::expiration::{SetCondition, SetError, SetExpiry, TimeError};
 use crate::storage::{StorageError, Store, Value, parse_integer};
 
 pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
@@ -19,8 +19,9 @@ pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
 
     let value = Value::String(bytes);
     if args.len() == 0 {
-        store.set(key, value);
-        return Frame::SimpleString("OK".into());
+        return store
+            .try_set(key, value)
+            .map_or_else(storage_error, |()| Frame::SimpleString("OK".into()));
     }
     let (condition, expiry) = match set_options(args) {
         Ok(options) => options,
@@ -29,7 +30,8 @@ pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
     match store.set_with_options(key, value, condition, expiry) {
         Ok(true) => Frame::SimpleString("OK".into()),
         Ok(false) => Frame::NullBulkString,
-        Err(error) => time_error("set", error),
+        Err(SetError::Time(error)) => time_error("set", error),
+        Err(SetError::Memory(error)) => storage_error(error),
     }
 }
 
@@ -99,8 +101,9 @@ pub(super) fn mset(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
         }
         pairs.push((key, Value::String(value)));
     }
-    store.mset(pairs);
-    Frame::SimpleString("OK".into())
+    store
+        .try_mset(pairs)
+        .map_or_else(storage_error, |()| Frame::SimpleString("OK".into()))
 }
 
 fn string_limit_error() -> Frame {

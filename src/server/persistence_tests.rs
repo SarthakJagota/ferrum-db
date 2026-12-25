@@ -174,3 +174,53 @@ fn exceeding_aof_effect_budget_rejects_the_request_before_any_mutation() {
     );
     state.finish().unwrap();
 }
+
+#[test]
+fn pressure_cleanup_has_its_own_frame_and_a_failed_sync_blocks_later_execution() {
+    for engine in [Engine::Mutex, Engine::Dedicated { queue_capacity: 1 }] {
+        for fail_sync in [false, true] {
+            let fixture = JournalFixture::new(FsyncPolicy::Always);
+            let handle = ShutdownHandle::new(4);
+            let (aof, mut store) = Aof::open(fixture.0.clone()).unwrap();
+            let clock = store.manual_clock(100, 0);
+            store.set_memory_limit(6);
+            let mut state = ServerState::new(handle.clone());
+            state.runtime.persistence = aof.stats();
+            state.aof = Some(aof);
+            state.store = store;
+            let setup = [b"SET".as_slice(), b"due", b"123", b"PXAT", b"150"];
+            assert_eq!(
+                state.execute(Frame::Array(
+                    setup.map(|arg| Frame::BulkString(arg.to_vec())).into()
+                )),
+                Frame::SimpleString("OK".into())
+            );
+            clock.store(150, Relaxed);
+            if fail_sync {
+                state.aof.as_mut().unwrap().fail_sync_for_test();
+            }
+
+            let db = Database::with_state(engine, state).unwrap();
+            let mut client = db.worker().unwrap();
+            let answer = send(&mut client, &[b"SET", b"live", b"ok"]);
+            if fail_sync {
+                assert_eq!(answer, aof_error());
+                assert!(handle.draining());
+                assert_eq!(send(&mut client, &[b"GET", b"live"]), aof_error());
+            } else {
+                assert_eq!(answer, Frame::SimpleString("OK".into()));
+                handle.shutdown();
+            }
+            drop(client);
+            assert_eq!(db.finish().is_err(), fail_sync);
+            let (reopened, mut store) = Aof::open(fixture.0.clone()).unwrap();
+            assert_eq!(
+                reopened.stats().replayed_records,
+                if fail_sync { 2 } else { 3 }
+            );
+            assert_eq!(reopened.stats().recovery_expirations, 0);
+            assert_eq!(store.get(b"due"), None);
+            assert_eq!(store.contains_key(b"live"), !fail_sync);
+        }
+    }
+}

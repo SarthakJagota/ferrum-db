@@ -12,6 +12,8 @@ pub enum StorageError {
     IntegerOverflow,
     /// The combined byte length cannot be represented by a Rust byte vector.
     LengthOverflow,
+    /// The logical dataset would exceed its configured limit.
+    OutOfMemory,
 }
 
 impl fmt::Display for StorageError {
@@ -20,6 +22,7 @@ impl fmt::Display for StorageError {
             Self::InvalidInteger => "stored value is not a canonical signed 64-bit integer",
             Self::IntegerOverflow => "integer result is outside the signed 64-bit range",
             Self::LengthOverflow => "appended string exceeds the maximum byte vector length",
+            Self::OutOfMemory => "database memory budget exceeded",
         })
     }
 }
@@ -52,27 +55,22 @@ impl Store {
         key: Vec<u8>,
         calculate: impl FnOnce(i64) -> Option<i64>,
     ) -> Result<i64, StorageError> {
-        self.expire_if_needed(&key, self.operation_time());
-        let slot = self.entries.entry(key);
-        let current = match &slot {
-            MapEntry::Vacant(_) => Ok(0),
-            MapEntry::Occupied(entry) => {
-                let Value::String(bytes) = &entry.get().value;
-                parse_integer(bytes)
-            }
-        };
-        // Commit only after both checks, including for a previously absent key.
+        let now = self.operation_time();
+        self.expire_if_needed(&key, now);
+        let entry = self.entries.get(key.as_slice());
+        let current = entry.map_or(Ok(0), |entry| {
+            let Value::String(bytes) = &entry.value;
+            parse_integer(bytes)
+        });
+        let deadline = entry.and_then(|entry| entry.expires_at);
         let result = current
             .and_then(|n| calculate(n).ok_or(StorageError::IntegerOverflow))
             .inspect_err(|_| self.accounting.failed())?;
-        let value = Value::String(result.to_string().into_bytes());
-        let deadline = match &slot {
-            MapEntry::Vacant(_) => None,
-            MapEntry::Occupied(entry) => entry.get().expires_at,
-        };
+        let bytes = result.to_string().into_bytes();
+        self.check_value_memory(&key, bytes.len(), now)?;
         write_entry(
-            slot,
-            value,
+            self.entries.entry(key),
+            Value::String(bytes),
             deadline,
             &mut self.accounting,
             &mut self.deadlines,
@@ -84,28 +82,30 @@ impl Store {
 
     /// Append arbitrary bytes. A missing key takes ownership of the suffix.
     pub fn append(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
-        self.expire_if_needed(&key, self.operation_time());
-        self.append_live(key, suffix)
+        self.append_if(key, suffix, |_, _| true)
+            .map(|result| result.expect("unrestricted append length predicate"))
     }
 
-    // The command layer supplies its length policy. strlen performs the
-    // only expiration check, so validation and growth see the same record.
     pub(crate) fn append_if(
         &mut self,
         key: Vec<u8>,
         suffix: Vec<u8>,
         fits: impl FnOnce(usize, usize) -> bool,
     ) -> Result<Option<usize>, StorageError> {
-        if !fits(self.strlen(&key), suffix.len()) {
+        let now = self.operation_time();
+        self.expire_if_needed(&key, now);
+        let old_len = self
+            .entries
+            .get(key.as_slice())
+            .map_or(0, |entry| entry.value.len());
+        if !fits(old_len, suffix.len()) {
             return Ok(None);
         }
-        self.append_live(key, suffix).map(Some)
-    }
-
-    fn append_live(&mut self, key: Vec<u8>, suffix: Vec<u8>) -> Result<usize, StorageError> {
-        let len = match self.entries.entry(key) {
+        let len =
+            appended_length(old_len, suffix.len()).inspect_err(|_| self.accounting.failed())?;
+        self.check_value_memory(&key, len, now)?;
+        match self.entries.entry(key) {
             slot @ MapEntry::Vacant(_) => {
-                let len = suffix.len();
                 write_entry(
                     slot,
                     Value::String(suffix),
@@ -114,21 +114,17 @@ impl Store {
                     &mut self.deadlines,
                     &mut self.effects,
                 );
-                len
             }
             MapEntry::Occupied(mut slot) => {
                 let Value::String(bytes) = &mut slot.get_mut().value;
-                let len = appended_length(bytes.len(), suffix.len())
-                    .inspect_err(|_| self.accounting.failed())?;
                 let before = Bytes::of(bytes);
                 bytes.extend_from_slice(&suffix);
                 self.accounting.changed(before, Bytes::of(bytes));
                 record_put(&mut self.effects, slot.key(), slot.get());
-                len
             }
-        };
+        }
         self.accounting.observe_peak();
-        Ok(len)
+        Ok(Some(len))
     }
 
     /// Return the byte length, or zero for a missing key.

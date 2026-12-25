@@ -130,6 +130,22 @@ fn render(
     }
     if sections.memory {
         heading(out, "Memory")?;
+        write!(
+            out,
+            concat!(
+                "maxmemory:{}\r\n",
+                "maxmemory_policy:noeviction\r\n",
+                "ferrumdb_accounted_memory_bytes:{}\r\n",
+                "ferrumdb_available_memory_bytes:{}\r\n",
+                "ferrumdb_memory_over_budget:{}\r\n",
+                "ferrumdb_memory_rejections:{}\r\n",
+            ),
+            storage.maxmemory,
+            storage.dataset_bytes(),
+            storage.available_memory_bytes(),
+            u8::from(storage.memory_over_budget()),
+            storage.memory_rejections,
+        )?;
         for (metric, bytes) in [
             ("key", storage.key_bytes),
             ("value", storage.value_bytes),
@@ -156,6 +172,11 @@ fn render(
             write!(out, "ferrumdb_command_errors:{}\r\n", live.command_errors)?;
             write!(out, "ferrumdb_protocol_errors:{}\r\n", live.protocol_errors)?;
         }
+        write!(
+            out,
+            "ferrumdb_memory_rejections:{}\r\nferrumdb_memory_pressure_expirations:{}\r\n",
+            storage.memory_rejections, storage.memory_pressure_expirations,
+        )?;
         let mutations = storage
             .successful_writes
             .saturating_add(storage.successful_deletions);

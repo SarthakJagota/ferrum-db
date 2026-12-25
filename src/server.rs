@@ -140,7 +140,11 @@ impl ServerState {
         };
         // This state is still private to the mutex guard or dedicated owner.
         // A journal failure makes it inaccessible to every subsequent command.
-        let result = aof.append(self.store.end_effects());
+        let cleanup = self.store.take_pressure_effects();
+        let command = self.store.end_effects();
+        let result = cleanup
+            .map_or(Ok(()), |batch| aof.append(batch))
+            .and_then(|()| aof.append(command));
         self.runtime.persistence = aof.stats();
         if result.is_err() {
             self.runtime.lifecycle.shutdown();
@@ -228,6 +232,8 @@ pub struct ServerConfig {
     pub expiry_interval: Duration,
     /// Maximum removals per maintenance cycle.
     pub expiry_batch_size: usize,
+    /// Maximum logical key and value bytes. Zero means unlimited.
+    pub maxmemory: usize,
 }
 
 impl Default for ServerConfig {
@@ -241,6 +247,7 @@ impl Default for ServerConfig {
             shutdown_grace: Duration::from_secs(5),
             expiry_interval: Duration::from_millis(100),
             expiry_batch_size: 128,
+            maxmemory: 0,
         }
     }
 }
@@ -295,10 +302,12 @@ impl Server {
         config.validate()?;
         let listener = bind(&config.address.to_string())?;
         listener.set_nonblocking(true)?;
+        let mut state = ServerState::new(ShutdownHandle::new(config.max_clients));
+        state.store.set_memory_limit(config.maxmemory);
         Ok(Self {
             listener,
             config,
-            state: ServerState::new(ShutdownHandle::new(config.max_clients)),
+            state,
         })
     }
 
@@ -341,6 +350,7 @@ impl Server {
             }
             (None, None) => {}
         }
+        server.state.store.set_memory_limit(config.maxmemory);
         Ok(server)
     }
 

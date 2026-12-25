@@ -11,6 +11,8 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --engine ENGINE         mutex (default) or dedicated
   --queue-capacity COUNT  Dedicated inbox size 1..=65536 (default 1024)
   --max-clients COUNT     Positive connection limit (default 128)
+  --maxmemory SIZE        Logical key and value bytes (0 is unlimited), e.g. 64MiB
+  --maxmemory-policy noeviction Reject writes that would grow beyond the budget
   --idle-timeout SECONDS  Read inactivity threshold (default 0, disabled)
   --write-timeout SECONDS Positive whole-response write deadline (default 30)
   --shutdown-grace SECONDS Positive drain window before socket closure (default 5)
@@ -81,6 +83,8 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
             | "--engine"
             | "--queue-capacity"
             | "--max-clients"
+            | "--maxmemory"
+            | "--maxmemory-policy"
             | "--idle-timeout"
             | "--write-timeout"
             | "--shutdown-grace"
@@ -145,6 +149,15 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                         })?,
                 )
             }
+            "--maxmemory" => {
+                config.maxmemory = memory_size(&value)
+                    .ok_or("--maxmemory requires a nonnegative byte size (B, KiB, MiB, or GiB)")?;
+            }
+            "--maxmemory-policy" => {
+                if !value.eq_ignore_ascii_case("noeviction") {
+                    return Err("--maxmemory-policy requires noeviction".into());
+                }
+            }
             "--max-clients" => {
                 config.max_clients = value
                     .parse()
@@ -186,6 +199,19 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
         recovery: recovery.unwrap_or_default(),
     });
     Ok(Action::Serve(Box::new(config), interactive, persistence))
+}
+
+fn memory_size(value: &str) -> Option<usize> {
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, suffix) = value.split_at(digits);
+    let multiplier = match suffix.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kib" | "kb" => 1024,
+        "mib" | "mb" => 1024 * 1024,
+        "gib" | "gb" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    number.parse::<usize>().ok()?.checked_mul(multiplier)
 }
 
 fn terminal(handle: ShutdownHandle) {
@@ -424,6 +450,43 @@ mod tests {
         ] {
             assert!(action(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn memory_budget_options_accept_binary_units_and_validate_policy() {
+        for (args, expected) in [
+            ("", 0),
+            ("--maxmemory 0 --maxmemory-policy noeviction", 0),
+            ("--maxmemory 42", 42),
+            ("--maxmemory 19B", 19),
+            ("--maxmemory 12KiB", 12 * 1024),
+            ("--maxmemory 64mb", 64 * 1024 * 1024),
+            (
+                "--maxmemory 1GiB --maxmemory-policy NOEVICTION",
+                1024 * 1024 * 1024,
+            ),
+        ] {
+            let Action::Serve(config, _, _) = action(args).unwrap() else {
+                panic!("expected server")
+            };
+            assert_eq!(config.maxmemory, expected);
+        }
+        for args in [
+            "--maxmemory",
+            "--maxmemory -1",
+            "--maxmemory +1",
+            "--maxmemory 5.5GiB",
+            "--maxmemory 5TB",
+            "--maxmemory B",
+            "--maxmemory-policy allkeys-lru",
+            "--maxmemory-policy allkeys-lfu",
+            "--maxmemory 1 --maxmemory 2",
+            "--maxmemory 184467440737095516160",
+        ] {
+            assert!(action(args).is_err(), "{args}");
+        }
+        let overflow = format!("--maxmemory {}KiB", usize::MAX);
+        assert!(action(&overflow).is_err());
     }
 
     #[test]

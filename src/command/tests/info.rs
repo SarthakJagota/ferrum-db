@@ -182,9 +182,15 @@ fn stats_separate_applied_key_mutations_storage_errors_and_rejections() {
     send(&mut store, &[b"INCRBY", b"b", b"bad"]);
     send(&mut store, &[b"SET", b"b", b"1", b"NX"]);
     send(&mut store, &[b"DEL", b"b", b"b"]);
+    store.set_memory_limit(2);
+    assert!(matches!(
+        send(&mut store, &[b"SET", b"a", b"larger"]),
+        Frame::Error(message) if message.starts_with("OOM ")
+    ));
     assert_eq!(
         body(&mut store, &[b"INFO", b"STATS"]),
-        "# Stats\r\nferrumdb_successful_mutations:4\r\nferrumdb_successful_writes:3\r\n\
+        "# Stats\r\nferrumdb_memory_rejections:1\r\nferrumdb_memory_pressure_expirations:0\r\n\
+        ferrumdb_successful_mutations:4\r\nferrumdb_successful_writes:3\r\n\
         ferrumdb_successful_deletions:1\r\nferrumdb_failed_mutations:1\r\n\
         ferrumdb_rejected_conditional_writes:1\r\nexpired_keys:0\r\n\
         ferrumdb_active_expirations:0\r\nferrumdb_expiration_cycles:0\r\n\
