@@ -27,11 +27,11 @@ fn save_with(
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<u64> {
     let path = files::resolved_path(path)?;
+    // Reject an unrelated file before creating a snapshot sidecar beside it.
+    // Repeat the check after locking to cover concurrent publishers.
+    validate_destination(&path)?;
     let _lock = files::lock_path(&path)?;
-    if files::existing_file(&path)? {
-        // Protect a journal or unrelated user file at the configured path.
-        read_header(&mut File::open(&path)?)?;
-    }
+    validate_destination(&path)?;
     let now = super::image_time(store)?;
     let (mut staged, mut file) = files::StagedFile::create(&path)?;
     let size = encode(&mut file, store, now)?;
@@ -45,6 +45,13 @@ fn save_with(
         )
     })?;
     Ok(size)
+}
+
+fn validate_destination(path: &Path) -> io::Result<()> {
+    if files::existing_file(path)? {
+        read_header(&mut File::open(path)?)?;
+    }
+    Ok(())
 }
 
 fn encode(out: &mut impl Write, store: &Store, now: Option<u64>) -> io::Result<u64> {
