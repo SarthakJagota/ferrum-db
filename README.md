@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 8C** adds explicit snapshot restore and synchronous AOF compaction on both execution engines. FerrumDB supports 23 RESP2 server commands and exposes persistence state through `INFO PERSISTENCE`. [Persistence guide](docs/persistence.md) · [Development status](docs/development-status.md)
+**Phase 9A** adds configurable dataset budgets with the `noeviction` policy on both execution engines. FerrumDB supports 23 RESP2 server commands. [Memory management](docs/memory-management.md) · [Development status](docs/development-status.md)
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
 
@@ -99,6 +99,16 @@ Run SAVE and FERRUMDB.COMPACT from a local RESP2 client. Both block execution on
 
 Run `cargo build --release`, then `python -B examples/compaction.py` to see a verified snapshot, compaction and restart on each engine. Add `--measure` for repeated trials at 1,000 and 5,000 base keys. [Observed results](docs/persistence.md#phase-8c-demonstration-and-measurements)
 
+### Dataset memory budgets
+
+```powershell
+cargo run --release -- --maxmemory 64MiB --maxmemory-policy noeviction
+```
+
+The limit counts stored key and value lengths. Zero disables enforcement. A write that would grow the dataset beyond the limit receives a Redis-style OOM reply. Reads, deletions, equal-size replacements and shrinking writes remain available. AOF or snapshot recovery keeps live data intact even if it exceeds the new limit. [Budget definition, expiration and persistence](docs/memory-management.md)
+
+Run `cargo build --release` followed by `python -B examples/memory_budget.py` for a live demo on both engines. Add `--measure` for repeated release GET and SET trials.
+
 ### INFO and server statistics
 
 Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insensitive. The server returns one bulk string containing CRLF-terminated fields in the order below. A blank line separates sections.
@@ -162,11 +172,11 @@ FerrumDB accepts a stored value of **at most 16 MiB (16,777,216 bytes)** through
 | Incoming RESP2 frame | One complete request including framing | 32 MiB |
 | Stored string | Final logical value length including all appends | 16 MiB |
 | Encoded MGET reply | Entire array including framing, repeated values and misses | 32 MiB |
-| Total database memory | All keys, values and associated allocations | No enforced budget |
+| Logical dataset | Stored key and value lengths | Optional `--maxmemory` budget |
 
 At the limit, an empty append succeeds. One more byte returns `-ERR string exceeds configured limit\r\n`. The old bytes, retained capacities and counters survive unchanged, and the connection stays open. An oversized incoming bulk declaration fails earlier with a protocol error and closes that connection. The dispatcher validates every MSET value before any write.
 
-Logical dataset bytes count the lengths of keys and values. Retained vector capacities include spare space and can exceed those lengths. A future total memory budget must also address map storage and temporary allocations. See [storage statistics](#storage-statistics).
+Retained vector capacities include spare space and can exceed logical lengths. The dataset budget excludes that spare allocation, map storage and temporary buffers. [Storage statistics](#storage-statistics)
 
 ### Integer counters
 
@@ -237,7 +247,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Internal millisecond deadlines and lazy key expiration
 - [x] Public expiration commands and SET expiration options
 - [x] Bounded active cleanup and configurable maintenance
-- [ ] Configurable memory limits and LRU and LFU eviction policies
+- [x] Configurable logical dataset budgets with the noeviction policy
+- [ ] LRU and LFU eviction policies
 - [x] Optional append-only persistence and strict startup recovery
 - [x] Every-second journal sync, explicit tail repair with backup and crash recovery verification
 - [x] Snapshot creation, explicit restoration and synchronous AOF compaction
@@ -343,7 +354,7 @@ fn main() {
 
 Run `cargo run --example storage_stats` to see how replacement, append, conditional rejection, counter updates, deletion and clear affect the totals. A keyed read may update expiration and byte counts. `volatile_keys` includes all stored deadlines. `persistent_keys()` counts the rest. `expired_keys` includes immediate and lazy removals and `lazy_expirations` counts the latter. Lifetime counters saturate at `u64::MAX`. Clearing drops the stored buffers while preserving historical metrics and may leave map capacity available for reuse.
 
-Logical bytes do not measure process RSS. Buffer capacities exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. Configurable memory limits and eviction remain future work. Use `INFO MEMORY` for the available measurements. The separate `MEMORY` command is unsupported. See [accounting and verification](docs/architecture.md#phase-4c-memory-accounting) for the update rules and costs.
+Logical bytes and retained capacities describe different parts of memory usage. Capacity fields exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. `INFO MEMORY` reports the logical budget and retained capacities separately. [Accounting and verification](docs/architecture.md#phase-4c-memory-accounting)
 
 ## Network performance
 
@@ -629,4 +640,4 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
-There is no eviction or enforced memory budget. Due records can occupy memory until an access or a maintenance batch reclaims them. AOF recovery defaults to strict validation. Journals grow with writes and take longer to replay as they grow. An `everysec` sync can take longer than the scheduled interval. [Persistence limits](docs/persistence.md#synchronization-and-acknowledgement) See the [connection lifecycle](docs/architecture.md#phase-3e-resp2-over-tcp) for protocol bounds and error handling.
+The noeviction policy can reclaim due records during admission. Its logical budget leaves runtime buffers, allocator overhead and OS memory outside the limit. Strict AOF recovery is the default. Journals grow until compacted, and an `everysec` sync can take longer than its scheduled interval. [Memory limitations](docs/memory-management.md) · [Persistence limits](docs/persistence.md#synchronization-and-acknowledgement)

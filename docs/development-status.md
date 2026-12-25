@@ -1,5 +1,11 @@
 # FerrumDB development status
 
+## Phase 9A
+
+Both engines enforce an optional logical dataset budget through `--maxmemory` and `noeviction`. Recovery keeps live data intact above a newly lowered budget. The bounded pressure pass can reclaim already-due keys, and INFO reports the limit, usage, headroom and rejections. FerrumDB still serves 23 RESP2 commands with zero external production dependencies. [Memory management and measured results](memory-management.md)
+
+Verification passed **387 default and release Rust tests**, **391 all-feature Rust tests** and **25 Python tests**. All 373 Phase 8C default test names still pass. The fixed-seed reference model passed 5,000 memory-budget histories. Both engines passed the live noeviction demo, redis-py checks, concurrent AOF admission tests and recovery checks.
+
 ## Phase 8C
 
 Both engines support synchronous SAVE and FERRUMDB.COMPACT. Snapshots restore explicitly and can seed a fresh journal. Compaction keeps the v1 journal format and uses a stable path lock across same-directory replacement. The server now supports 23 RESP2 commands and continues to default to the mutex engine with persistence disabled. [Format and recovery precedence](persistence.md#database-snapshots-and-aof-compaction)

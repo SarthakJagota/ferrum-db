@@ -32,6 +32,10 @@ The existing store first applies changes to private in-memory state while the mu
 
 No network I/O runs inside the mutex or owner execution boundary. Synchronous file I/O adds latency to that boundary. Both client commands and scheduled expiration share the same serialization and journal ordering. An active cycle can stop below its normal removal budget to keep the journal batch within the format limit. Request preflight bounds both the number and serialized size of effects before the store changes. A request over budget receives a command error and leaves the journal healthy.
 
+### Dataset budgets
+
+Startup installs the logical budget after replay or snapshot restoration. Live recovered data remains available even above the configured limit. A rejected write produces no successful mutation record. Due keys reclaimed during admission are recorded in an independent AOF batch before any command effects. This preserves the command frame's capacity and the configured response durability. SAVE validates an existing destination as a snapshot before creating its sidecar and repeats the check under lock. The active AOF and its empty lock file therefore fail SAVE's destination validation, including aliases. [Memory admission and recovery](memory-management.md)
+
 ## Version 1 binary format
 
 All integers are unsigned little-endian. Every file starts with 12 bytes. The first ten are ASCII `FERRUMAOF` followed by a zero byte. The next two are the version, currently `01 00`.

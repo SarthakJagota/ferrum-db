@@ -1,5 +1,9 @@
 # FerrumDB architecture
 
+## Dataset memory admission
+
+The store reuses its logical key and value totals for `--maxmemory`. The command handler projects growth and commits under the same mutex guard or dedicated owner. MSET checks the final value per binary key before committing any live target changes. A bounded due-key pass can run before an OOM reply. Its independent deletions are recorded separately from the command's atomic AOF frame. [Budget formula and command behavior](memory-management.md)
+
 ## Persistence and recovery
 
 SAVE and FERRUMDB.COMPACT run at the server's database execution boundary. They borrow live entries at one wall-clock sample and stream bounded Put batches. The snapshot codec adds a validated footer and restores into a private store before serving. Journal compaction publishes the same data in existing AOF v1 frames. A stable sidecar lock protects the configured path across replacement, and the owner switches directly to the already-open locked replacement handle. [File layouts, startup precedence and publication](persistence.md#database-snapshots-and-aof-compaction)
@@ -317,7 +321,7 @@ With no competing writers, a single write containing `SET user Sarthak`, `GET us
 
 A complete command error produces a bounded error and leaves the connection usable. Malformed framing, decoder limits and truncated requests close only the affected connection after a best-effort error. A reset or failed write also ends that connection. An incomplete request cannot execute. **A missing reply does not prove a command failed.** A completed write, deletion or counter update remains effective if the peer disconnects before receiving its reply.
 
-Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only, unauthenticated and volatile. AOF recovery is optional. There is no eviction or enforced dataset memory budget.
+Other clients can run while a worker is waiting for input or sending its response. The executable is localhost-only and unauthenticated. AOF recovery and the logical dataset budget are optional. [Memory admission](memory-management.md)
 
 ### Verification
 
@@ -383,7 +387,7 @@ Snapshots take O(1) time and space without allocation. Each individual mutation 
 
 On the tested x86-64 Windows build, `size_of` measured 72 bytes for accounting (five `usize` and four `u64` fields), 48 bytes for the map field, 120 bytes for `Store` and 88 bytes for a separate snapshot. These are inline sizes for this target. Logical bytes and buffer capacities exclude map buckets, allocator metadata, fragmentation, stack usage and process RSS.
 
-The measurements provide no enforcement. Configurable memory limits and eviction need a separate policy for retained capacity, projected growth and temporary allocations. Use `INFO MEMORY` to observe these measurements. The separate `MEMORY` command is unsupported.
+The optional budget uses the logical length measurements. Retained capacity and temporary allocations are outside that projection. [Memory budget enforcement](memory-management.md)
 
 ## Phase 4B extended storage
 
