@@ -572,3 +572,308 @@ fn compaction_serializes_concurrent_commands_and_everysec_continues_on_both_engi
         second.finish();
     }
 }
+
+fn oom(frame: &Frame) -> bool {
+    matches!(frame, Frame::Error(message) if message.starts_with("OOM "))
+}
+
+#[test]
+fn concurrent_memory_admission_and_atomic_mset_with_aof_on_both_engines() {
+    for engine in ENGINES {
+        let tmp = Scratch::new();
+        let aof = journal(&tmp, FsyncPolicy::Always);
+        let cfg = ServerConfig {
+            maxmemory: 12,
+            ..config(engine, false)
+        };
+        let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+        let barrier = std::sync::Barrier::new(4);
+        let outcomes = thread::scope(|scope| {
+            let workers: Vec<_> = (b'a'..=b'd')
+                .map(|id| {
+                    let mut client = first.client();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let reply = client.call(&[b"MSET", &[id, b'0'], b"x", &[id, b'1'], b"y"]);
+                        assert!(reply == Frame::SimpleString("OK".into()) || oom(&reply));
+                        (id, reply == Frame::SimpleString("OK".into()))
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let mut control = first.client();
+        assert_eq!(outcomes.iter().filter(|(_, won)| *won).count(), 2);
+        assert_eq!(
+            metric(&control.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            12
+        );
+        assert_eq!(
+            metric(&control.info(b"MEMORY"), "ferrumdb_memory_rejections"),
+            2
+        );
+        assert_eq!(
+            metric(
+                &control.info(b"PERSISTENCE"),
+                "ferrumdb_aof_records_written"
+            ),
+            2
+        );
+        for (id, won) in &outcomes {
+            let reply = control.call(&[b"MGET", &[*id, b'0'], &[*id, b'1']]);
+            let values = if *won {
+                vec![bulk(b"x"), bulk(b"y")]
+            } else {
+                vec![Frame::NullBulkString, Frame::NullBulkString]
+            };
+            assert_eq!(reply, Frame::Array(values));
+        }
+        let id = outcomes.iter().find(|(_, won)| *won).unwrap().0;
+        let (deleted, inserted) = thread::scope(|scope| {
+            let mut deleter = first.client();
+            let mut setter = first.client();
+            let deleted = scope.spawn(move || deleter.call(&[b"DEL", &[id, b'0']]));
+            let inserted = scope.spawn(move || setter.call(&[b"SET", b"z", b"12"]));
+            (deleted.join().unwrap(), inserted.join().unwrap())
+        });
+        assert_eq!(deleted, Frame::Integer(1));
+        let inserted_ok = inserted == Frame::SimpleString("OK".into());
+        assert!(inserted_ok || oom(&inserted));
+        let used = if inserted_ok { 12 } else { 9 };
+        assert_eq!(
+            metric(&control.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            used
+        );
+        drop(control);
+        first.finish();
+        let restart = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+        let mut client = restart.client();
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            used
+        );
+        assert_eq!(client.call(&[b"GET", &[id, b'0']]), Frame::NullBulkString);
+        assert_eq!(
+            client.call(&[b"GET", b"z"]),
+            if inserted_ok {
+                bulk(b"12")
+            } else {
+                Frame::NullBulkString
+            }
+        );
+        restart.finish();
+    }
+}
+
+#[test]
+fn pressure_expiration_is_journaled_even_when_the_client_write_is_rejected() {
+    for engine in ENGINES {
+        let tmp = Scratch::new();
+        let aof = journal(&tmp, FsyncPolicy::Always);
+        let cfg = ServerConfig {
+            maxmemory: 12,
+            ..config(engine, false)
+        };
+        let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+        let mut client = first.client();
+        client.ok(&[b"SET", b"keep", b"x"]);
+        let deadline = time_ms() + 550;
+        client.ok(&[
+            b"SET",
+            b"due",
+            b"1234",
+            b"PXAT",
+            deadline.to_string().as_bytes(),
+        ]);
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            12
+        );
+        wait_until_due(deadline);
+        assert!(oom(&client.call(&[
+            b"MSET",
+            b"keep",
+            b"y",
+            b"new",
+            b"123456789"
+        ])));
+        assert_eq!(
+            metric(&client.info(b"PERSISTENCE"), "ferrumdb_aof_records_written"),
+            3
+        );
+        assert_eq!(
+            metric(
+                &client.info(b"STATS"),
+                "ferrumdb_memory_pressure_expirations"
+            ),
+            1
+        );
+        assert_eq!(client.call(&[b"GET", b"keep"]), bulk(b"x"));
+        assert_eq!(client.call(&[b"GET", b"new"]), Frame::NullBulkString);
+        client.ok(&[b"SET", b"new", b"1234"]);
+        first.finish();
+        let restart = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+        let mut client = restart.client();
+        assert_eq!(
+            metric(
+                &client.info(b"PERSISTENCE"),
+                "ferrumdb_aof_replayed_records"
+            ),
+            4
+        );
+        assert_eq!(
+            metric(
+                &client.info(b"PERSISTENCE"),
+                "ferrumdb_aof_recovery_expirations"
+            ),
+            0
+        );
+        assert_eq!(client.call(&[b"GET", b"due"]), Frame::NullBulkString);
+        assert_eq!(client.call(&[b"GET", b"keep"]), bulk(b"x"));
+        assert_eq!(client.call(&[b"GET", b"new"]), bulk(b"1234"));
+        restart.finish();
+    }
+}
+
+#[test]
+fn over_budget_recovery_preserves_data_across_journal_snapshot_and_compaction() {
+    for engine in ENGINES {
+        let tmp = Scratch::new();
+        let aof = journal(&tmp, FsyncPolicy::Always);
+        let initial = config(engine, false);
+        let first = Running::new(Server::bind_with_aof(initial, aof.clone()).unwrap());
+        let mut client = first.client();
+        client.ok(&[b"SET", b"binary", b"\0\xff\r\n"]);
+        client.ok(&[b"SET", b"x", b"1234"]);
+        first.finish();
+        let cfg = ServerConfig {
+            maxmemory: 10,
+            ..initial
+        };
+        let snapshot = tmp.0.join("over.snap");
+        let second = Running::new(
+            Server::bind_with_persistence(
+                cfg,
+                PersistenceConfig {
+                    aof: Some(aof.clone()),
+                    snapshot_file: Some(snapshot.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let mut client = second.client();
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_memory_over_budget"),
+            1
+        );
+        assert_eq!(client.call(&[b"GET", b"binary"]), bulk(b"\0\xff\r\n"));
+        assert!(oom(&client.call(&[b"SET", b"x", b"12345"])));
+        client.ok(&[b"SET", b"x", b"1234"]);
+        client.ok(&[b"SAVE"]);
+        client.ok(&[b"FERRUMDB.COMPACT"]);
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            15
+        );
+        assert_eq!(
+            metric(
+                &client.info(b"PERSISTENCE"),
+                "ferrumdb_aof_current_file_records"
+            ),
+            1
+        );
+        client.int(&[b"DEL", b"x"], 1);
+        second.finish();
+        let restored = Running::new(
+            Server::bind_with_persistence(
+                cfg,
+                PersistenceConfig {
+                    restore_snapshot: Some(snapshot),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let mut client = restored.client();
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            15
+        );
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_memory_over_budget"),
+            1
+        );
+        assert_eq!(client.call(&[b"GET", b"x"]), bulk(b"1234"));
+        client.int(&[b"DEL", b"x"], 1);
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_memory_over_budget"),
+            0
+        );
+        restored.finish();
+        let reopened = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+        let mut client = reopened.client();
+        assert_eq!(
+            metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes"),
+            10
+        );
+        assert_eq!(client.call(&[b"GET", b"binary"]), bulk(b"\0\xff\r\n"));
+        reopened.finish();
+    }
+}
+
+#[test]
+fn snapshot_destination_cannot_replace_active_journal_or_lock_through_aliases() {
+    let tmp = Scratch::new();
+    let aof = journal(&tmp, FsyncPolicy::Always);
+    let cfg = config(Engine::Mutex, false);
+    let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+    first.client().ok(&[b"SET", b"kept", b"value"]);
+    first.finish();
+    let lock = tmp.0.join("restart.aof.ferrumdb-lock");
+    let journal_alias = tmp.0.join("data-link.snap");
+    let lock_alias = tmp.0.join("lock-link.snap");
+    fs::hard_link(&aof.path, &journal_alias).unwrap();
+    fs::hard_link(&lock, &lock_alias).unwrap();
+    let mut destinations = vec![
+        aof.path.clone(),
+        lock.clone(),
+        tmp.0.join(".").join("restart.aof"),
+        journal_alias,
+        lock_alias,
+    ];
+    #[cfg(windows)]
+    destinations.push(tmp.0.join("RESTART.AOF"));
+    #[cfg(unix)]
+    {
+        let symlink = tmp.0.join("file-symlink.snap");
+        std::os::unix::fs::symlink(aof.path.canonicalize().unwrap(), &symlink).unwrap();
+        destinations.push(symlink);
+    }
+    let original = fs::read(&aof.path).unwrap();
+    let artifacts = fs::read_dir(&tmp.0).unwrap().count();
+    for destination in destinations {
+        let server = Running::new(
+            Server::bind_with_persistence(
+                cfg,
+                PersistenceConfig {
+                    aof: Some(aof.clone()),
+                    snapshot_file: Some(destination),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let mut client = server.client();
+        assert!(matches!(client.call(&[b"SAVE"]), Frame::Error(_)));
+        assert_eq!(client.call(&[b"GET", b"kept"]), bulk(b"value"));
+        server.finish();
+        assert_eq!(fs::read(&aof.path).unwrap(), original);
+        assert!(fs::read(&lock).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), artifacts);
+    }
+}

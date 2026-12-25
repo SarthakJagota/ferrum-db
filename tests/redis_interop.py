@@ -310,6 +310,28 @@ def verify_persistence(engine):
                 check("Absolute snapshot deadline", 0 < client.pttl(b"other") <= before, True)
 
 
+def verify_memory_budget(engine):
+    with local_server(engine, "--maxmemory", "8B", "--maxmemory-policy", "noeviction") as (port, _):
+        with redis.Redis(host="127.0.0.1", port=port, protocol=2, driver_info=None,
+                         max_connections=1, socket_timeout=5, socket_connect_timeout=5) as client:
+            check("SET fills logical budget", client.set(b"a", b"1234567"), True)
+            check("SET NX fails its condition", client.set(b"a", b"overflow", nx=True), None)
+            try:
+                client.mset({b"a": b"old", b"b": b"1234"})
+            except redis.exceptions.OutOfMemoryError:
+                print("MSET exceeded maxmemory -> OutOfMemoryError")
+            else:
+                raise AssertionError("expected Redis-style OOM")
+            check("OOM preserves atomic MSET targets", client.mget(b"a", b"b"), [b"1234567", None])
+            info = client.info("memory")
+            check("INFO maxmemory", info["maxmemory"], 8)
+            check("INFO maxmemory policy", info["maxmemory_policy"], "noeviction")
+            check("Exact usage", info["ferrumdb_accounted_memory_bytes"], 8)
+            check("One OOM rejection", info["ferrumdb_memory_rejections"], 1)
+            check("DEL frees memory", client.delete(b"a"), 1)
+            check("Write after DEL", client.set(b"b", b"other"), True)
+
+
 if __name__ == "__main__":
     for selected in ("mutex", "dedicated"):
         with local_server(selected) as (tcp_port, package_version):
@@ -317,4 +339,5 @@ if __name__ == "__main__":
         with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
             verify_idle(tcp_port)
         verify_persistence(selected)
+        verify_memory_budget(selected)
     print("All 23 FerrumDB server commands verified on both engines. Isolated servers stopped.")
