@@ -34,7 +34,7 @@ No network I/O runs inside the mutex or owner execution boundary. Synchronous fi
 
 ### Dataset budgets
 
-Startup installs the logical budget after replay or snapshot restoration. Live recovered data remains available even above the configured limit. A rejected write produces no successful mutation record. Due keys reclaimed during admission are recorded in an independent AOF batch before any command effects. This preserves the command frame's capacity and the configured response durability. SAVE validates an existing destination as a snapshot before creating its sidecar and repeats the check under lock. The active AOF and its empty lock file therefore fail SAVE's destination validation, including aliases. [Memory admission and recovery](memory-management.md)
+Startup installs the logical budget after replay or snapshot restoration. Live recovered data remains available even above the configured limit. A rejected write produces no successful mutation record. Due keys reclaimed during admission are recorded in an independent AOF batch before any command effects. This preserves the command frame's capacity and the configured response durability. Evictions are Delete effects in the same frame as the write that caused them, so recovery applies both or neither. Deletions that exceed the frame limit go into earlier frames. [Eviction and recovery](eviction.md#persistence) SAVE validates an existing destination as a snapshot before creating its sidecar and repeats the check under lock. The active AOF and its empty lock file therefore fail SAVE's destination validation, including aliases. [Memory admission and recovery](memory-management.md)
 
 ## Version 1 binary format
 

@@ -1,12 +1,12 @@
 # Dataset memory management
 
-FerrumDB defaults to unlimited dataset memory. Set a logical budget and use the `noeviction` policy on either execution engine.
+FerrumDB defaults to unlimited dataset memory. Set a logical budget on either execution engine. This page describes the budget and the default `noeviction` policy. [Eviction policies](eviction.md) covers `allkeys-lru`, `allkeys-lfu` and `volatile-ttl`.
 
 ~~~powershell
 cargo run --release -- --maxmemory 64MiB --maxmemory-policy noeviction
 ~~~
 
-Sizes are unsigned decimal integers with an optional case-insensitive suffix. Unitless values and `B` are bytes. `KiB`, `MiB`, and `GiB` multiply by powers of 1024. The aliases `kb`, `mb`, and `gb` use the same binary multipliers. Zero disables enforcement. Configuration rejects signs, fractions, unsupported suffixes, overflow and any policy except `noeviction`.
+Sizes are unsigned decimal integers with an optional case-insensitive suffix. Unitless values and `B` are bytes. `KiB`, `MiB`, and `GiB` multiply by powers of 1024. The aliases `kb`, `mb`, and `gb` use the same binary multipliers. Zero disables enforcement. Configuration rejects signs, fractions, unsupported suffixes, overflow and unknown policies.
 
 ## What the budget measures
 
@@ -30,7 +30,7 @@ For MSET, a temporary set of borrowed key slices identifies the last occurrence 
 
 A write fits when its final usage is within the configured budget, or when it does not grow the current dataset. Equality with the limit succeeds. Reads and deletions continue while over budget, as do overwrites and arithmetic that keep usage unchanged or shrink it. EXPIRE, PEXPIRE and PERSIST can change metadata without changing the logical budget. An accepted past-due SET can delete a key immediately without storing its proposed value. Failed conditional writes and invalid commands preserve their normal responses and do not count as memory rejections.
 
-If admission still fails, the reply is `-OOM command not allowed when used memory > 'maxmemory'.` followed by CRLF. The memory-rejection counter grows once for the command. FerrumDB never evicts live keys under this policy. Future eviction policies can use the same checked projection and apply candidate deletion, revalidation and commit at the same execution boundary.
+If admission still fails, the reply is `-OOM command not allowed when used memory > 'maxmemory'.` followed by CRLF. The memory-rejection counter grows once for the command. FerrumDB never evicts live keys under `noeviction`. The other policies use the same projection and [select victims](eviction.md#how-a-write-makes-room) only after every other check has passed.
 
 ## Expiration and persistence
 
@@ -45,7 +45,7 @@ AOF replay and explicit snapshot restoration load their live data intact before 
 | Section | Field | Meaning |
 | --- | --- | --- |
 | MEMORY | `maxmemory` | Configured logical byte limit, with zero for unlimited |
-| MEMORY | `maxmemory_policy` | `noeviction` |
+| MEMORY | `maxmemory_policy` | `noeviction`, `allkeys-lru`, `allkeys-lfu` or `volatile-ttl` |
 | MEMORY | `ferrumdb_accounted_memory_bytes` | Current key and value lengths, also reported as dataset bytes |
 | MEMORY | `ferrumdb_available_memory_bytes` | Saturating headroom, with zero for unlimited |
 | MEMORY | `ferrumdb_memory_over_budget` | 1 if current usage exceeds an enabled budget, otherwise 0 |

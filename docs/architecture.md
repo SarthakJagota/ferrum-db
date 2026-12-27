@@ -4,6 +4,10 @@
 
 The store reuses its logical key and value totals for `--maxmemory`. The command handler projects growth and commits under the same mutex guard or dedicated owner. MSET checks the final value per binary key before committing any live target changes. A bounded due-key pass can run before an OOM reply. Its independent deletions are recorded separately from the command's atomic AOF frame. [Budget formula and command behavior](memory-management.md)
 
+## Eviction
+
+The LRU and LFU policies keep one slab node per key, linked in access order. LFU has a list for each counter value and ages all counters by joining lists. `volatile-ttl` reads the existing deadline index. A write first proves from running totals that enough bytes can be freed, then selects victims without changing anything, and only then removes them and commits. Evictions share the write's journal frame. [Policies, algorithm and measurements](eviction.md)
+
 ## Persistence and recovery
 
 SAVE and FERRUMDB.COMPACT run at the server's database execution boundary. They borrow live entries at one wall-clock sample and stream bounded Put batches. The snapshot codec adds a validated footer and restores into a private store before serving. Journal compaction publishes the same data in existing AOF v1 frames. A stable sidecar lock protects the configured path across replacement, and the owner switches directly to the already-open locked replacement handle. [File layouts, startup precedence and publication](persistence.md#database-snapshots-and-aof-compaction)
