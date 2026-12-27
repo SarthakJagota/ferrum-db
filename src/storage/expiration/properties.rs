@@ -2,12 +2,15 @@
 use super::*;
 use crate::command::execute;
 use crate::protocol::Frame;
-use crate::storage::{StorageError, Value};
+use crate::storage::{EvictionPolicy, StorageError, Value};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed, TestRunner};
 use std::cell::Cell;
 use std::sync::atomic::Ordering::Relaxed;
+
+// Low enough for short histories to age LFU counters several times.
+const AGING_FLOOR: usize = 8;
 
 const KEYS: [&[u8]; 4] = [b"", b"counter", b"\0", b"\xff\0"];
 
@@ -42,6 +45,12 @@ struct Model {
     budget: usize,
     oom: u64,
     pressure: u64,
+    evicted: u64,
+    policy: EvictionPolicy,
+    // Use count and time of last use, compared in that order.
+    usage: [Option<(u8, u64)>; 4],
+    ticks: u64,
+    accesses: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,7 +101,65 @@ fn integer(bytes: &[u8]) -> Result<i64, StorageError> {
 }
 
 impl Model {
-    fn admit(&mut self, mut planned: [Option<Record>; 4]) -> bool {
+    fn ranks_usage(&self) -> bool {
+        use EvictionPolicy::*;
+        self.budget != 0 && matches!(self.policy, AllKeysLru | AllKeysLfu)
+    }
+
+    fn forget_removed(&mut self) {
+        for (usage, slot) in self.usage.iter_mut().zip(&self.slots) {
+            if slot.is_none() {
+                *usage = None;
+            }
+        }
+    }
+
+    // Age by rewriting every count and sorting, unlike the linked lists.
+    fn access(&mut self, i: usize) {
+        if !self.ranks_usage() || self.slots[i].is_none() {
+            return;
+        }
+        let frequency = self.policy == EvictionPolicy::AllKeysLfu;
+        if frequency {
+            if self.accesses >= AGING_FLOOR.max(10 * self.usage.iter().flatten().count()) {
+                for index in self.usage_order() {
+                    self.ticks += 1;
+                    let count = self.usage[index].unwrap().0;
+                    self.usage[index] = Some((count / 2, self.ticks));
+                }
+                self.accesses = 0;
+            }
+            self.accesses += 1;
+        }
+        self.ticks += 1;
+        let count = self.usage[i].map_or(0, |(count, _)| count);
+        self.usage[i] = Some((
+            if frequency {
+                count.saturating_add(1)
+            } else {
+                0
+            },
+            self.ticks,
+        ));
+    }
+
+    fn usage_order(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..4).filter(|&i| self.usage[i].is_some()).collect();
+        order.sort_by_key(|&i| self.usage[i]);
+        order
+    }
+
+    fn eviction_order(&self) -> Vec<usize> {
+        if self.policy != EvictionPolicy::VolatileTtl {
+            return self.usage_order();
+        }
+        let deadline = |i: usize| self.slots[i].as_ref().and_then(|r| r.deadline);
+        let mut order: Vec<_> = (0..4).filter(|&i| deadline(i).is_some()).collect();
+        order.sort_by_key(|&i| (deadline(i), KEYS[i]));
+        order
+    }
+
+    fn admit(&mut self, mut planned: [Option<Record>; 4], targets: &[usize]) -> bool {
         let bytes = |slots: &[Option<Record>; 4]| {
             slots
                 .iter()
@@ -100,7 +167,8 @@ impl Model {
                 .filter_map(|(record, key)| record.as_ref().map(|r| key.len() + r.bytes.len()))
                 .sum::<usize>()
         };
-        let fits = |current, next| self.budget == 0 || next <= self.budget || next <= current;
+        let budget = self.budget;
+        let fits = |current, next| budget == 0 || next <= budget || next <= current;
         if !fits(bytes(&self.slots), bytes(&planned)) {
             // This independent model has four slots, fewer than the pressure
             // batch cap. Scan the slots instead of using the deadline index.
@@ -115,19 +183,38 @@ impl Model {
                     self.pressure += 1;
                 }
             }
+            self.forget_removed();
             if !fits(bytes(&self.slots), bytes(&planned)) {
-                self.oom += 1;
-                return false;
+                let mut evicted = 0;
+                for index in self.eviction_order() {
+                    let empty = self.slots[index]
+                        .as_ref()
+                        .is_some_and(|r| r.bytes.is_empty() && KEYS[index].is_empty());
+                    if bytes(&planned) > self.budget && !targets.contains(&index) && !empty {
+                        planned[index] = None;
+                        evicted += 1;
+                    }
+                }
+                if bytes(&planned) > self.budget {
+                    self.oom += 1;
+                    return false;
+                }
+                self.evicted += evicted;
             }
         }
         self.slots = planned;
+        self.forget_removed();
         true
     }
 
     fn put(&mut self, index: usize, record: Record) -> bool {
         let mut planned = self.slots.clone();
         planned[index] = Some(record);
-        self.admit(planned)
+        let applied = self.admit(planned, &[index]);
+        if applied {
+            self.access(index);
+        }
+        applied
     }
 
     fn touch(&mut self, i: usize) {
@@ -137,6 +224,7 @@ impl Model {
             .is_some_and(|d| self.now >= d)
         {
             self.slots[i] = None;
+            self.usage[i] = None;
             self.lazy += 1;
         }
     }
@@ -195,6 +283,30 @@ impl Model {
         );
         assert_eq!(stats.memory_pressure_expirations, self.pressure);
         assert_eq!(stats.memory_rejections, self.oom);
+        assert_eq!(stats.evicted_keys, self.evicted);
+        self.forget_removed();
+        let usage = |i: &usize| (self.usage[*i].unwrap().0, KEYS[*i]);
+        assert_eq!(
+            store.access.records(),
+            self.usage_order().iter().map(usage).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            stats.eviction_index_entries,
+            if self.ranks_usage() {
+                stats.key_count
+            } else {
+                0
+            }
+        );
+        let volatile_bytes: usize = self
+            .slots
+            .iter()
+            .zip(KEYS)
+            .filter_map(|(r, key)| r.as_ref().map(|r| (key, r)))
+            .filter(|(_, r)| r.deadline.is_some())
+            .map(|(key, r)| key.len() + r.bytes.len())
+            .sum();
+        assert_eq!(stats.volatile_bytes, volatile_bytes);
         assert_eq!(stats.maxmemory, self.budget);
         assert_eq!(
             stats.available_memory_bytes(),
@@ -272,7 +384,7 @@ fn expiration_histories_match_model() {
     TestRunner::new(config)
         .run(&histories, |steps| {
             let count = steps.len();
-            check_history(steps, 0);
+            check_history(steps, 0, EvictionPolicy::NoEviction);
             history_count.set(history_count.get() + 1);
             operation_count.set(operation_count.get() + count);
             shortest.set(shortest.get().min(count));
@@ -327,9 +439,9 @@ fn memory_budget_histories_match_expiration_model() {
         .run(&(0..81usize, histories()), |(budget, steps)| {
             count.set(count.get() + 1);
             operations.set(operations.get() + steps.len());
-            let (rejected, pressure) = check_history(steps, budget);
-            oom.set(oom.get() + rejected);
-            expired.set(expired.get() + pressure);
+            let model = check_history(steps, budget, EvictionPolicy::NoEviction);
+            oom.set(oom.get() + model.oom);
+            expired.set(expired.get() + model.pressure);
             Ok(())
         })
         .unwrap();
@@ -342,6 +454,47 @@ fn memory_budget_histories_match_expiration_model() {
         oom.get(),
         expired.get()
     );
+}
+
+#[test]
+fn eviction_histories_match_a_sorting_model() {
+    const SEED: u64 = 9022026;
+    const CASES: u32 = 5000;
+    let config = ProptestConfig {
+        cases: CASES,
+        rng_seed: RngSeed::Fixed(SEED),
+        source_file: Some(file!()),
+        failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
+            "proptest-regressions",
+        ))),
+        ..ProptestConfig::default()
+    };
+    let policies = EvictionPolicy::ALL.map(|policy| (policy, Cell::new([0u64; 4])));
+    TestRunner::new(config)
+        .run(
+            &(1..4usize, 1..41usize, histories()),
+            |(index, budget, steps)| {
+                let (policy, totals) = &policies[index];
+                let mut sums = totals.get();
+                sums[0] += steps.len() as u64;
+                let model = check_history(steps, budget, *policy);
+                sums[1] += model.evicted;
+                sums[2] += model.oom;
+                sums[3] += model.pressure;
+                totals.set(sums);
+                Ok(())
+            },
+        )
+        .unwrap();
+    println!("seed={SEED} histories={CASES}");
+    for (policy, totals) in &policies[1..] {
+        let [operations, evicted, oom, pressure] = totals.get();
+        assert!(evicted > 0 && oom > 0 && pressure > 0);
+        println!(
+            "{} operations={operations} evicted={evicted} memory_rejections={oom} pressure_expirations={pressure}",
+            policy.name()
+        );
+    }
 }
 
 fn write_reply(applied: bool) -> Frame {
@@ -359,14 +512,16 @@ fn command(store: &mut Store, args: impl IntoIterator<Item = Vec<u8>>) -> Frame 
     )
 }
 
-fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
+fn check_history(steps: Vec<Step>, budget: usize, policy: EvictionPolicy) -> Model {
     use Op::*;
     let mut m = Model {
         budget,
+        policy,
         ..Model::default()
     };
     let mut s = Store::new();
-    s.set_memory_limit(budget);
+    s.set_memory_policy(budget, policy);
+    s.access.set_aging_floor(AGING_FLOOR);
     let clock = s.manual_clock(0, 0);
     for (op, i, j, delta, amount, data) in steps {
         let key = KEYS[i];
@@ -437,6 +592,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                     m.writes += u64::from(applied);
                     write_reply(applied)
                 } else {
+                    m.access(i);
                     m.rejected += 1;
                     Frame::NullBulkString
                 };
@@ -500,6 +656,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                     m.writes += u64::from(wrote);
                     write_reply(wrote)
                 } else {
+                    m.access(i);
                     m.rejected += 1;
                     Frame::NullBulkString
                 };
@@ -538,6 +695,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                     command(&mut s, args),
                     Frame::Integer(i64::from(present && condition))
                 );
+                m.access(i);
                 if present && condition {
                     if milliseconds <= 0 {
                         m.slots[i] = None;
@@ -564,6 +722,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                 );
             }
             Persist => {
+                m.access(i);
                 let removed = m.slots[i]
                     .as_mut()
                     .and_then(|record| record.deadline.take())
@@ -574,6 +733,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                 );
             }
             Get => {
+                m.access(i);
                 assert_eq!(
                     s.get(key).map(|Value::String(v)| v),
                     m.slots[i].as_ref().map(|r| &r.bytes)
@@ -581,6 +741,9 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                 assert_eq!(s.lifetime(key), Ok(m.lifetime(i)));
             }
             Mget => {
+                for index in [i, j, i] {
+                    m.access(index);
+                }
                 for (value, index) in s.mget(&batch).into_iter().zip([i, j, i]) {
                     assert_eq!(
                         value.map(|Value::String(v)| v),
@@ -595,8 +758,13 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                     args.extend([KEYS[index].to_vec(), value.clone()]);
                     planned[index] = Some(Record::new(value));
                 }
-                let applied = m.admit(planned);
-                m.writes += if applied { 3 } else { 0 };
+                let applied = m.admit(planned, &[i, j]);
+                if applied {
+                    for index in [i, j, i] {
+                        m.access(index);
+                    }
+                    m.writes += 3;
+                }
                 assert_eq!(command(&mut s, args), write_reply(applied));
             }
             Delete => {
@@ -659,6 +827,7 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
                     }
                     Err(error) => {
                         m.failures += 1;
+                        m.access(i);
                         Err(error)
                     }
                 };
@@ -667,5 +836,5 @@ fn check_history(steps: Vec<Step>, budget: usize) -> (u64, u64) {
         }
         m.check(&s);
     }
-    (m.oom, m.pressure)
+    m
 }
