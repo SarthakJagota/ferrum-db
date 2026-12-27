@@ -1,7 +1,8 @@
 //! Exercise real RESP2 clients and restart isolated journals on both engines.
-use ferrumdb::persistence::{AofConfig, FsyncPolicy, PersistenceConfig};
+use ferrumdb::persistence::{AofConfig, FsyncPolicy, PersistenceConfig, RecoveryPolicy};
 use ferrumdb::protocol::Frame;
 use ferrumdb::server::{Engine, Phase, Server, ServerConfig, ShutdownHandle, ShutdownOutcome};
+use ferrumdb::storage::EvictionPolicy;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
@@ -875,5 +876,208 @@ fn snapshot_destination_cannot_replace_active_journal_or_lock_through_aliases() 
         assert_eq!(fs::read(&aof.path).unwrap(), original);
         assert!(fs::read(&lock).unwrap().is_empty());
         assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), artifacts);
+    }
+}
+
+fn evicting(engine: Engine, maxmemory: usize, policy: EvictionPolicy) -> ServerConfig {
+    ServerConfig {
+        maxmemory,
+        maxmemory_policy: policy,
+        ..config(engine, false)
+    }
+}
+
+#[test]
+fn evicted_keys_stay_gone_after_replay_compaction_and_snapshot_restore() {
+    for engine in ENGINES {
+        for policy in [
+            EvictionPolicy::AllKeysLru,
+            EvictionPolicy::AllKeysLfu,
+            EvictionPolicy::VolatileTtl,
+        ] {
+            let tmp = Scratch::new();
+            let aof = journal(&tmp, FsyncPolicy::Always);
+            let snapshot = tmp.0.join("evicted.snap");
+            let persistence = PersistenceConfig {
+                aof: Some(aof.clone()),
+                snapshot_file: Some(snapshot.clone()),
+                ..Default::default()
+            };
+            let cfg = evicting(engine, 9, policy);
+            // The binary key is the first victim under every policy.
+            let gone = b"\0\xff\r";
+            let all: [&[u8]; 6] = [b"MGET", gone, b"b", b"c", b"d", b"e"];
+            let expected = Frame::Array(vec![
+                Frame::NullBulkString,
+                bulk(b"2"),
+                bulk(b"3"),
+                bulk(b"4"),
+                bulk(b"5"),
+            ]);
+            let first =
+                Running::new(Server::bind_with_persistence(cfg, persistence.clone()).unwrap());
+            let mut client = first.client();
+            client.ok(&[b"SET", gone, b"\n", b"EX", b"1000"]);
+            client.ok(&[b"SET", b"b", b"2", b"EX", b"2000"]);
+            client.ok(&[b"MSET", b"c", b"3"]);
+            client.ok(&[b"SET", b"d", b"4"]);
+
+            client.ok(&[b"SET", b"e", b"5"]);
+            let stats = client.info(b"STATS");
+            assert_eq!(metric(&stats, "evicted_keys"), 1);
+            assert_eq!(metric(&stats, "expired_keys"), 0);
+            assert_eq!(metric(&stats, "ferrumdb_successful_deletions"), 0);
+            assert_eq!(client.call(&all), expected);
+            first.finish();
+
+            let second = Running::new(Server::bind_with_persistence(cfg, persistence).unwrap());
+            let mut client = second.client();
+            assert_eq!(client.call(&all), expected);
+            client.int(&[b"PTTL", gone], -2);
+            let stats = client.info(b"STATS");
+            assert_eq!(metric(&stats, "evicted_keys"), 0);
+            assert_eq!(metric(&stats, "ferrumdb_expiration_index_entries"), 1);
+            let indexed = if policy == EvictionPolicy::VolatileTtl {
+                0
+            } else {
+                4
+            };
+            assert_eq!(metric(&stats, "ferrumdb_eviction_index_entries"), indexed);
+            client.ok(&[b"SAVE"]);
+            client.ok(&[b"FERRUMDB.COMPACT"]);
+            second.finish();
+
+            for persistence in [
+                PersistenceConfig {
+                    aof: Some(aof),
+                    ..Default::default()
+                },
+                PersistenceConfig {
+                    restore_snapshot: Some(snapshot),
+                    ..Default::default()
+                },
+            ] {
+                let restored =
+                    Running::new(Server::bind_with_persistence(cfg, persistence).unwrap());
+                let mut client = restored.client();
+                assert_eq!(client.call(&all), expected);
+                client.int(&[b"DBSIZE"], 4);
+                restored.finish();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_torn_eviction_frame_recovers_neither_the_eviction_nor_the_write() {
+    let tmp = Scratch::new();
+    let mut aof = journal(&tmp, FsyncPolicy::Always);
+    let cfg = evicting(Engine::Mutex, 4, EvictionPolicy::AllKeysLru);
+    let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+    let mut client = first.client();
+    client.ok(&[b"MSET", b"a", b"1", b"b", b"2"]);
+    let intact = metric(&client.info(b"PERSISTENCE"), "aof_current_size") as usize;
+    client.ok(&[b"MSET", b"c", b"3", b"d", b"4"]);
+    client.int(&[b"DBSIZE"], 2);
+    first.finish();
+    let wire = fs::read(&aof.path).unwrap();
+    assert!(wire.len() > intact);
+    aof.recovery = RecoveryPolicy::TruncateTail;
+    for length in intact..=wire.len() {
+        fs::write(&aof.path, &wire[..length]).unwrap();
+        let server = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+        let mut client = server.client();
+        let reply = client.call(&[b"MGET", b"a", b"b", b"c", b"d"]);
+        let expected = if length == wire.len() {
+            vec![
+                Frame::NullBulkString,
+                Frame::NullBulkString,
+                bulk(b"3"),
+                bulk(b"4"),
+            ]
+        } else {
+            vec![
+                bulk(b"1"),
+                bulk(b"2"),
+                Frame::NullBulkString,
+                Frame::NullBulkString,
+            ]
+        };
+        assert_eq!(reply, Frame::Array(expected), "journal cut at {length}");
+        server.finish();
+    }
+}
+
+#[test]
+fn concurrent_writers_stay_within_budget_and_recover_the_same_survivors() {
+    const CLIENTS: u8 = 6;
+    const ROUNDS: u8 = 60;
+    const BUDGET: usize = 240;
+    for engine in ENGINES {
+        for policy in [
+            EvictionPolicy::AllKeysLru,
+            EvictionPolicy::AllKeysLfu,
+            EvictionPolicy::VolatileTtl,
+        ] {
+            let tmp = Scratch::new();
+            let aof = journal(&tmp, FsyncPolicy::No);
+            let cfg = evicting(engine, BUDGET, policy);
+            let first = Running::new(Server::bind_with_aof(cfg, aof.clone()).unwrap());
+            let barrier = std::sync::Barrier::new(CLIENTS.into());
+            thread::scope(|scope| {
+                for id in 0..CLIENTS {
+                    let (address, barrier) = (first.address, &barrier);
+                    scope.spawn(move || {
+                        let mut client = Client::connect(address);
+                        barrier.wait();
+                        for round in 0..ROUNDS {
+                            // Unique keys, so inserts = survivors + evictions.
+                            let deadline = (1000 + u32::from(round)).to_string();
+                            client.ok(&[b"SET", &[id, round], b"12", b"EX", deadline.as_bytes()]);
+                            // An MSET pair is written as one unit. Either key
+                            // may be evicted later, but values never mix.
+                            client.ok(&[b"MSET", b"left", &[id, round], b"right", &[id, round]]);
+                            let Frame::Array(pair) = client.call(&[b"MGET", b"left", b"right"])
+                            else {
+                                panic!("expected array")
+                            };
+                            if !pair.contains(&Frame::NullBulkString) {
+                                assert_eq!(pair[0], pair[1]);
+                            }
+                            let used =
+                                metric(&client.info(b"MEMORY"), "ferrumdb_accounted_memory_bytes");
+                            assert!(used as usize <= BUDGET);
+                        }
+                    });
+                }
+            });
+            let mut client = first.client();
+            client.int(&[b"DEL", b"left", b"right", b"missing"], 2);
+            let stats = client.info(b"STATS");
+            let Frame::Integer(survivors) = client.call(&[b"DBSIZE"]) else {
+                panic!("expected DBSIZE")
+            };
+            let inserts = u64::from(CLIENTS) * u64::from(ROUNDS);
+            // The shared pair is always the freshest, so it is never evicted
+            // by LRU or by a policy that considers only volatile keys.
+            if policy != EvictionPolicy::AllKeysLfu {
+                assert_eq!(metric(&stats, "evicted_keys") + survivors as u64, inserts);
+            }
+            assert!(metric(&stats, "evicted_keys") > 0);
+            assert_eq!(metric(&stats, "expired_keys"), 0);
+            assert_eq!(metric(&stats, "ferrumdb_memory_rejections"), 0);
+            let ids: Vec<_> = (0..CLIENTS)
+                .flat_map(|id| (0..ROUNDS).map(move |round| [id, round]))
+                .collect();
+            let mut read = vec![b"MGET".as_slice()];
+            read.extend(ids.iter().map(<[u8; 2]>::as_slice));
+            let before = client.call(&read);
+            first.finish();
+            let restart = Running::new(Server::bind_with_aof(cfg, aof).unwrap());
+            let mut client = restart.client();
+            assert_eq!(client.call(&read), before);
+            client.int(&[b"DBSIZE"], survivors);
+            restart.finish();
+        }
     }
 }
