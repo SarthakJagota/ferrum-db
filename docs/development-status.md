@@ -1,5 +1,18 @@
 # FerrumDB development status
 
+## Resume here
+
+- **Complete:** Phases 1 through 9. Phase 9B finished memory management.
+- **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets and four eviction policies. No external runtime dependencies.
+- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown.
+- **Next steps from the roadmap:** more data structures, replication, checks with redis-cli and a real Redis server, CI and Docker.
+
+## Phase 9B and Phase 9 completion
+
+`--maxmemory-policy` accepts `noeviction`, `allkeys-lru`, `allkeys-lfu` and `volatile-ttl` on both engines. Victims are exact. LRU and LFU use a linked slab with one node per key, and `volatile-ttl` uses the deadline index. A write that cannot fit evicts nothing. Evictions share the write's AOF frame, and INFO reports `evicted_keys`. [Design, Redis differences, demonstration and limits](eviction.md)
+
+The project has **416 default Rust tests**, **420 all-feature Rust tests** and **29 Python tests**, plus one ignored measurement. All 387 Phase 9A default test names remain. In the final parallel run the default debug suite passed completely. The release and all-feature suites each had one failure, the intermittent test above. The reference model matched 5,000 eviction histories. The redis-py checks passed for every policy on both engines, and the caching demo gave identical counts on both.
+
 ## Phase 9A
 
 Both engines enforce an optional logical dataset budget through `--maxmemory` and `noeviction`. Recovery keeps live data intact above a newly lowered budget. The bounded pressure pass can reclaim already-due keys, and INFO reports the limit, usage, headroom and rejections. FerrumDB still serves 23 RESP2 commands with zero external production dependencies. [Memory management and measured results](memory-management.md)

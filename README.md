@@ -2,7 +2,7 @@
 
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 9A** adds configurable dataset budgets with the `noeviction` policy on both execution engines. FerrumDB supports 23 RESP2 server commands. [Memory management](docs/memory-management.md) · [Development status](docs/development-status.md)
+**Phase 9** adds configurable dataset budgets with `noeviction`, `allkeys-lru`, `allkeys-lfu` and `volatile-ttl` policies on both execution engines. FerrumDB supports 23 RESP2 server commands. [Memory management](docs/memory-management.md) · [Eviction](docs/eviction.md) · [Development status](docs/development-status.md)
 
 Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
 
@@ -105,9 +105,26 @@ Run `cargo build --release`, then `python -B examples/compaction.py` to see a ve
 cargo run --release -- --maxmemory 64MiB --maxmemory-policy noeviction
 ```
 
-The limit counts stored key and value lengths. Zero disables enforcement. A write that would grow the dataset beyond the limit receives a Redis-style OOM reply. Reads, deletions, equal-size replacements and shrinking writes remain available. AOF or snapshot recovery keeps live data intact even if it exceeds the new limit. [Budget definition, expiration and persistence](docs/memory-management.md)
+The limit counts stored key and value lengths. Zero disables enforcement. Under the default `noeviction` policy a write that would grow the dataset beyond the limit receives a Redis-style OOM reply. Reads, deletions, equal-size replacements and shrinking writes remain available. AOF or snapshot recovery keeps live data intact even if it exceeds the new limit. [Budget definition, expiration and persistence](docs/memory-management.md)
 
 Run `cargo build --release` followed by `python -B examples/memory_budget.py` for a live demo on both engines. Add `--measure` for repeated release GET and SET trials.
+
+### Eviction
+
+```powershell
+cargo run --release -- --maxmemory 64MiB --maxmemory-policy allkeys-lru
+```
+
+| Policy | Makes room by removing |
+| --- | --- |
+| `noeviction` | Nothing. The write gets an OOM error |
+| `allkeys-lru` | The least recently used key |
+| `allkeys-lfu` | The least frequently used key, with aging counters |
+| `volatile-ttl` | The key with the nearest deadline |
+
+Victims are exact and are found without scanning the keyspace. A write that cannot fit evicts nothing. Evictions share the write's AOF frame, so recovery cannot bring an evicted key back beside the new value. INFO STATS reports `evicted_keys` separately from expirations and deletions.
+
+Run `cargo build --release` followed by `python -B examples/cache_workload.py` to compare hit rate, evictions and memory use for each policy on the same trace. [Design, Redis differences and results](docs/eviction.md)
 
 ### INFO and server statistics
 
@@ -118,7 +135,7 @@ Send `INFO [section ...]` as a RESP2 command. Section names are ASCII case-insen
 | `SERVER` | FerrumDB package version, monotonic uptime, TCP port, pointer width and OS |
 | `CLIENTS` | Active, maximum and peak clients, admissions, rejections, closures and timeouts |
 | `MEMORY` | Logical key and value lengths, retained vector capacities, peak dataset bytes and the per-string limit |
-| `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, immediate, lazy and active expiration totals, maintenance cycles, clock errors, stored volatile and persistent counts, and deadline-index entries and key-buffer capacity |
+| `STATS` | Accepted connections, processed commands, outcomes, protocol errors, storage mutations, evictions, immediate, lazy and active expiration totals, maintenance cycles, clock errors, stored volatile and persistent counts, and deadline-index entries and key-buffer capacity |
 | `KEYSPACE` | A `db0` row only when the database contains keys. `keys` and `expires` count physical records and stored deadlines. Unvisited expired records remain included. |
 | `PERSISTENCE` | Journal policy, byte size, frame counts, sync and recovery timing, snapshot and compaction outcomes |
 
@@ -248,7 +265,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Public expiration commands and SET expiration options
 - [x] Bounded active cleanup and configurable maintenance
 - [x] Configurable logical dataset budgets with the noeviction policy
-- [ ] LRU and LFU eviction policies
+- [x] LRU, LFU and nearest-deadline eviction policies
 - [x] Optional append-only persistence and strict startup recovery
 - [x] Every-second journal sync, explicit tail repair with backup and crash recovery verification
 - [x] Snapshot creation, explicit restoration and synchronous AOF compaction
