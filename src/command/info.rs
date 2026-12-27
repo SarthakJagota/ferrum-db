@@ -134,13 +134,14 @@ fn render(
             out,
             concat!(
                 "maxmemory:{}\r\n",
-                "maxmemory_policy:noeviction\r\n",
+                "maxmemory_policy:{}\r\n",
                 "ferrumdb_accounted_memory_bytes:{}\r\n",
                 "ferrumdb_available_memory_bytes:{}\r\n",
                 "ferrumdb_memory_over_budget:{}\r\n",
                 "ferrumdb_memory_rejections:{}\r\n",
             ),
             storage.maxmemory,
+            storage.maxmemory_policy.name(),
             storage.dataset_bytes(),
             storage.available_memory_bytes(),
             u8::from(storage.memory_over_budget()),
@@ -229,6 +230,17 @@ fn render(
             out,
             "ferrumdb_persistent_keys:{}\r\n",
             storage.persistent_keys()
+        )?;
+        write!(
+            out,
+            concat!(
+                "evicted_keys:{}\r\n",
+                "ferrumdb_eviction_index_entries:{}\r\n",
+                "ferrumdb_eviction_index_key_capacity_bytes:{}\r\n",
+            ),
+            storage.evicted_keys,
+            storage.eviction_index_entries,
+            storage.eviction_index_key_capacity_bytes,
         )?;
     }
     if sections.keyspace {

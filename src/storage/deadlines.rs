@@ -57,7 +57,7 @@ impl DeadlineIndex {
         Some((deadline, key))
     }
 
-    #[cfg(test)]
+    /// Entries ordered by deadline, then by key bytes.
     pub(super) fn records(&self) -> impl Iterator<Item = (NonZeroU64, &Vec<u8>)> {
         self.by_time
             .iter()

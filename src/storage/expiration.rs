@@ -1,5 +1,6 @@
 //! Absolute Unix milliseconds. Operational timeouts still use Instant.
 use super::deadlines::DeadlineIndex;
+use super::stats::Accounting;
 use super::{Batch, Effect, Entry, StorageError, Store, Value, write_entry};
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -120,6 +121,7 @@ fn update_deadline(
     entry: &mut Entry,
     key: &[u8],
     deadlines: &mut DeadlineIndex,
+    accounting: &mut Accounting,
     deadline: Option<NonZeroU64>,
     effects: &mut Option<Batch>,
 ) {
@@ -129,7 +131,9 @@ fn update_deadline(
         batch.push(Effect::Deadline(key, deadline));
     }
     deadlines.replace(key, entry.expires_at, deadline);
+    let before = entry.volatile_bytes(key);
     entry.expires_at = deadline;
+    accounting.volatile_changed(before, entry.volatile_bytes(key));
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +143,7 @@ pub(super) enum Removal {
     Lazy,
     Active,
     MemoryPressure,
+    Evicted,
 }
 
 impl Entry {
@@ -191,6 +196,7 @@ impl Store {
                 .remove_entry(key.as_slice())
                 .expect("indexed key is missing");
             assert_eq!(entry.expires_at, Some(deadline));
+            self.access.remove(entry.node);
             if let Some(batch) = &mut self.effects {
                 batch.push(Effect::Delete(&stored));
             }
@@ -286,6 +292,9 @@ impl Store {
             || (matches!(condition, SetCondition::IfPresent) && current.is_none())
         {
             self.accounting.rejected();
+            if let Some(entry) = current {
+                self.access.touch(entry.node);
+            }
             return Ok(false);
         }
 
@@ -315,6 +324,7 @@ impl Store {
             expires_at,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.access,
             &mut self.effects,
         );
         self.accounting.observe_peak();
@@ -350,13 +360,21 @@ impl Store {
         let Some(entry) = self.entries.get_mut(key) else {
             return Ok(false);
         };
+        self.access.touch(entry.node);
         if !condition.accepts(entry.expires_at, proposed) {
             return Ok(false);
         }
         if proposed.is_none() {
             self.reclaim(key, Removal::Immediate);
         } else {
-            update_deadline(entry, key, &mut self.deadlines, proposed, &mut self.effects);
+            update_deadline(
+                entry,
+                key,
+                &mut self.deadlines,
+                &mut self.accounting,
+                proposed,
+                &mut self.effects,
+            );
         }
         Ok(true)
     }
@@ -367,10 +385,18 @@ impl Store {
         let Some(entry) = self.entries.get_mut(key) else {
             return Ok(false);
         };
+        self.access.touch(entry.node);
         if entry.expires_at.is_none() {
             return Ok(false);
         }
-        update_deadline(entry, key, &mut self.deadlines, None, &mut self.effects);
+        update_deadline(
+            entry,
+            key,
+            &mut self.deadlines,
+            &mut self.accounting,
+            None,
+            &mut self.effects,
+        );
         Ok(true)
     }
 
@@ -392,7 +418,14 @@ impl Store {
         }
         // Zero is already due at every valid Unix timestamp.
         let next = deadline.and_then(NonZeroU64::new);
-        update_deadline(entry, key, &mut self.deadlines, next, &mut self.effects);
+        update_deadline(
+            entry,
+            key,
+            &mut self.deadlines,
+            &mut self.accounting,
+            next,
+            &mut self.effects,
+        );
         Ok(entry.lifetime(now))
     }
 }
@@ -422,7 +455,14 @@ impl Store {
                             "deadline for missing AOF key",
                         )
                     })?;
-                    update_deadline(entry, key, &mut self.deadlines, deadline, &mut self.effects);
+                    update_deadline(
+                        entry,
+                        key,
+                        &mut self.deadlines,
+                        &mut self.accounting,
+                        deadline,
+                        &mut self.effects,
+                    );
                 }
             }
         }
@@ -476,6 +516,7 @@ impl Store {
             deadline,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.access,
             &mut self.effects,
         );
         Ok(())

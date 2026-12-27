@@ -72,11 +72,30 @@ pub(crate) struct Batch {
     invalid: bool,
 }
 
+/// Encoded size of one Put effect, or None on overflow.
+pub(crate) fn put_size(key: usize, value: usize) -> Option<usize> {
+    key.checked_add(value)?.checked_add(17)
+}
+
 impl Batch {
     pub(crate) fn can_add_removal(&self) -> bool {
         !self.invalid
             && self.count < MAX_EFFECTS
             && self.wire.len().max(8) <= MAX_PAYLOAD - MAX_BULK - 5
+    }
+
+    /// Whether a Delete fits while leaving room for effects still to come.
+    pub(crate) fn can_add_delete(&self, key: usize, bytes: usize, effects: u32) -> bool {
+        let payload = (self.wire.len().max(8) - 4)
+            .checked_add(5 + key)
+            .and_then(|size| size.checked_add(bytes));
+        !self.invalid
+            && key <= MAX_BULK
+            && self
+                .count
+                .checked_add(effects)
+                .is_some_and(|count| count < MAX_EFFECTS)
+            && payload.is_some_and(|size| size <= MAX_PAYLOAD)
     }
 
     pub(crate) fn push(&mut self, effect: Effect<'_>) {

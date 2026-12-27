@@ -49,14 +49,18 @@ use crate::persistence::codec::{Batch, Effect};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 
+mod access;
 mod deadlines;
+mod eviction;
 pub(crate) mod expiration;
+use access::{AccessIndex, NodeId};
 use deadlines::DeadlineIndex;
 use expiration::{Clock, Removal};
 use std::num::NonZeroU64;
 mod memory;
 mod stats;
 mod strings;
+pub use eviction::EvictionPolicy;
 use stats::Accounting;
 pub use stats::StorageStats;
 pub use strings::StorageError;
@@ -72,6 +76,17 @@ pub enum Value {
 struct Entry {
     value: Value,
     expires_at: Option<NonZeroU64>,
+    node: NodeId,
+}
+
+impl Entry {
+    fn bytes(&self, key: &[u8]) -> usize {
+        key.len() + self.value.len()
+    }
+
+    fn volatile_bytes(&self, key: &[u8]) -> usize {
+        self.expires_at.map_or(0, |_| self.bytes(key))
+    }
 }
 
 /// An in-memory store with case-sensitive, byte-for-byte key equality.
@@ -79,10 +94,12 @@ struct Entry {
 pub struct Store {
     entries: HashMap<Vec<u8>, Entry>,
     deadlines: DeadlineIndex,
+    access: AccessIndex,
     accounting: Accounting,
     clock: Clock,
     effects: Option<Batch>,
-    pressure_effects: Option<Batch>,
+    // Independent journal frames that must precede the command's own effects.
+    prior_effects: Vec<Batch>,
     memory: memory::MemoryBudget,
 }
 
@@ -94,21 +111,38 @@ fn write_entry(
     expires_at: Option<NonZeroU64>,
     accounting: &mut Accounting,
     deadlines: &mut DeadlineIndex,
+    access: &mut AccessIndex,
     effects: &mut Option<Batch>,
 ) -> Option<Value> {
     match slot {
         MapEntry::Vacant(slot) => {
-            let stored = slot.insert_entry(Entry { value, expires_at });
+            let node = access.insert(slot.key());
+            let stored = slot.insert_entry(Entry {
+                value,
+                expires_at,
+                node,
+            });
             deadlines.replace(stored.key(), None, expires_at);
             accounting.inserted(stored.key(), &stored.get().value);
+            accounting.volatile_changed(0, stored.get().volatile_bytes(stored.key()));
             record_put(effects, stored.key(), stored.get());
             None
         }
         MapEntry::Occupied(mut slot) => {
             // The original key buffer remains owned by this slot.
-            let old = slot.insert(Entry { value, expires_at });
+            let node = slot.get().node;
+            access.touch(node);
+            let old = slot.insert(Entry {
+                value,
+                expires_at,
+                node,
+            });
             deadlines.replace(slot.key(), old.expires_at, expires_at);
             accounting.replaced(&old.value, &slot.get().value);
+            accounting.volatile_changed(
+                old.volatile_bytes(slot.key()),
+                slot.get().volatile_bytes(slot.key()),
+            );
             record_put(effects, slot.key(), slot.get());
             Some(old.value)
         }
@@ -149,6 +183,7 @@ impl Store {
             None,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.access,
             &mut self.effects,
         );
         self.accounting.observe_peak();
@@ -159,7 +194,8 @@ impl Store {
     pub fn set_if_absent(&mut self, key: Vec<u8>, value: Value) -> bool {
         self.expire_if_needed(&key, self.operation_time());
         let slot = self.entries.entry(key);
-        if matches!(slot, MapEntry::Occupied(_)) {
+        if let MapEntry::Occupied(slot) = &slot {
+            self.access.touch(slot.get().node);
             self.accounting.rejected();
             return false;
         }
@@ -169,6 +205,7 @@ impl Store {
             None,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.access,
             &mut self.effects,
         );
         self.accounting.observe_peak();
@@ -182,6 +219,9 @@ impl Store {
             self.accounting.rejected();
             return false;
         };
+        self.access.touch(entry.node);
+        self.accounting
+            .volatile_changed(entry.volatile_bytes(&key), 0);
         self.deadlines.replace(&key, entry.expires_at.take(), None);
         self.accounting.replaced(&entry.value, &value);
         entry.value = value;
@@ -198,8 +238,13 @@ impl Store {
                 self.expire_if_needed(key, Some(now));
             }
         }
+        let (entries, access) = (&self.entries, &mut self.access);
         keys.iter()
-            .map(|key| self.entries.get(*key).map(|e| &e.value))
+            .map(|key| {
+                let entry = entries.get(*key)?;
+                access.touch(entry.node);
+                Some(&entry.value)
+            })
             .collect()
     }
 
@@ -217,6 +262,7 @@ impl Store {
                 None,
                 &mut self.accounting,
                 &mut self.deadlines,
+                &mut self.access,
                 &mut self.effects,
             );
         }
@@ -235,18 +281,22 @@ impl Store {
     pub fn exists(&mut self, keys: &[&[u8]]) -> usize {
         let now = self.operation_time();
         keys.iter()
-            .filter(|key| self.get_at(key, now).is_some())
+            .filter(|key| self.live_at(key, now).is_some())
             .count()
     }
 
     /// Borrow the stored value without allocating a key or copying the payload.
     pub fn get(&mut self, key: &[u8]) -> Option<&Value> {
-        self.get_at(key, self.operation_time())
+        self.expire_if_needed(key, self.operation_time());
+        let entry = self.entries.get(key)?;
+        self.access.touch(entry.node);
+        Some(&entry.value)
     }
 
-    fn get_at(&mut self, key: &[u8], now: Option<u64>) -> Option<&Value> {
+    // Existence checks do not count as an access, as in Redis.
+    fn live_at(&mut self, key: &[u8], now: Option<u64>) -> Option<&Entry> {
         self.expire_if_needed(key, now);
-        self.entries.get(key).map(|entry| &entry.value)
+        self.entries.get(key)
     }
 
     /// Remove a key and transfer its value to the caller.
@@ -267,19 +317,27 @@ impl Store {
     }
 
     fn remove_indexed_entry(&mut self, key: &[u8]) -> Option<(Vec<u8>, Entry)> {
-        let (stored_key, entry) = self.entries.remove_entry(key)?;
-        if let Some(deadline) = entry.expires_at {
-            self.deadlines.remove(&stored_key, deadline);
-        }
+        let (stored_key, entry) = self.detach(key)?;
         if let Some(batch) = &mut self.effects {
             batch.push(Effect::Delete(&stored_key));
         }
         Some((stored_key, entry))
     }
 
+    // Remove a record and all of its index entries. The caller still has to
+    // record the effect and update the accounting.
+    fn detach(&mut self, key: &[u8]) -> Option<(Vec<u8>, Entry)> {
+        let (stored_key, entry) = self.entries.remove_entry(key)?;
+        if let Some(deadline) = entry.expires_at {
+            self.deadlines.remove(&stored_key, deadline);
+        }
+        self.access.remove(entry.node);
+        Some((stored_key, entry))
+    }
+
     /// Check whether this exact byte sequence is a key.
     pub fn contains_key(&mut self, key: &[u8]) -> bool {
-        self.get(key).is_some()
+        self.live_at(key, self.operation_time()).is_some()
     }
 
     /// Physical records, including expired keys not yet visited.
@@ -297,6 +355,7 @@ impl Store {
         let count = self.entries.len();
         self.entries.clear();
         self.deadlines = DeadlineIndex::default();
+        self.access.clear();
         self.accounting.cleared(count);
     }
 }

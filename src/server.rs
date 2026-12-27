@@ -13,7 +13,7 @@ use crate::command;
 use crate::persistence::{Aof, AofConfig, FsyncPolicy, PersistenceConfig, codec, snapshot};
 use crate::protocol::{Frame, IncrementalDecoder, encode};
 use crate::runtime::Runtime;
-use crate::storage::Store;
+use crate::storage::{EvictionPolicy, Store};
 
 mod dedicated;
 #[cfg(test)]
@@ -140,10 +140,11 @@ impl ServerState {
         };
         // This state is still private to the mutex guard or dedicated owner.
         // A journal failure makes it inaccessible to every subsequent command.
-        let cleanup = self.store.take_pressure_effects();
+        let prior = self.store.take_prior_effects();
         let command = self.store.end_effects();
-        let result = cleanup
-            .map_or(Ok(()), |batch| aof.append(batch))
+        let result = prior
+            .into_iter()
+            .try_for_each(|batch| aof.append(batch))
             .and_then(|()| aof.append(command));
         self.runtime.persistence = aof.stats();
         if result.is_err() {
@@ -234,6 +235,8 @@ pub struct ServerConfig {
     pub expiry_batch_size: usize,
     /// Maximum logical key and value bytes. Zero means unlimited.
     pub maxmemory: usize,
+    /// How to make room for a write that would exceed the limit.
+    pub maxmemory_policy: EvictionPolicy,
 }
 
 impl Default for ServerConfig {
@@ -248,6 +251,7 @@ impl Default for ServerConfig {
             expiry_interval: Duration::from_millis(100),
             expiry_batch_size: 128,
             maxmemory: 0,
+            maxmemory_policy: EvictionPolicy::NoEviction,
         }
     }
 }
@@ -303,7 +307,9 @@ impl Server {
         let listener = bind(&config.address.to_string())?;
         listener.set_nonblocking(true)?;
         let mut state = ServerState::new(ShutdownHandle::new(config.max_clients));
-        state.store.set_memory_limit(config.maxmemory);
+        state
+            .store
+            .set_memory_policy(config.maxmemory, config.maxmemory_policy);
         Ok(Self {
             listener,
             config,
@@ -350,7 +356,10 @@ impl Server {
             }
             (None, None) => {}
         }
-        server.state.store.set_memory_limit(config.maxmemory);
+        server
+            .state
+            .store
+            .set_memory_policy(config.maxmemory, config.maxmemory_policy);
         Ok(server)
     }
 

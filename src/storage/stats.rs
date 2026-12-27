@@ -1,6 +1,6 @@
 //! Per-store measurements. Only buffers currently owned by the map contribute.
 
-use super::{Store, Value};
+use super::{EvictionPolicy, Store, Value};
 
 #[cfg(test)]
 mod tests;
@@ -50,10 +50,21 @@ pub struct StorageStats {
     pub failed_mutations: u64,
     /// Logical dataset limit in bytes. Zero means unlimited.
     pub maxmemory: usize,
-    /// Rejected writes under the noeviction policy.
+    /// What happens when a write would exceed the limit.
+    pub maxmemory_policy: EvictionPolicy,
+    /// Writes rejected because the policy could not make enough room.
     pub memory_rejections: u64,
     /// Due keys reclaimed while attempting a write under pressure.
     pub memory_pressure_expirations: u64,
+    /// Live keys removed by the eviction policy. Expirations and explicit
+    /// deletions are counted separately.
+    pub evicted_keys: u64,
+    /// Logical bytes of keys that have a deadline.
+    pub volatile_bytes: usize,
+    /// Keys in the LRU or LFU index. Zero for the other policies.
+    pub eviction_index_entries: usize,
+    /// Retained capacity of that index's duplicate key buffers.
+    pub eviction_index_key_capacity_bytes: usize,
 }
 
 impl StorageStats {
@@ -114,6 +125,11 @@ impl Store {
             maxmemory: self.memory.limit,
             memory_rejections: self.memory.rejections,
             memory_pressure_expirations: a.pressure,
+            maxmemory_policy: self.memory.policy,
+            evicted_keys: a.evicted,
+            volatile_bytes: a.volatile,
+            eviction_index_entries: self.access.len,
+            eviction_index_key_capacity_bytes: self.access.key_capacity,
         }
     }
 }
@@ -125,11 +141,13 @@ impl Store {
 pub(super) struct Accounting {
     keys: Bytes,
     values: Bytes,
+    volatile: usize,
     peak: usize,
     expired: u64,
     lazy: u64,
     active: u64,
     pressure: u64,
+    evicted: u64,
     pub(super) expiration_cycles: u64,
     pub(super) expiration_clock_errors: u64,
     writes: u64,
@@ -176,6 +194,7 @@ impl Accounting {
         *self = Self {
             keys: std::mem::take(&mut self.keys),
             values: std::mem::take(&mut self.values),
+            volatile: self.volatile,
             ..Self::default()
         };
         self.observe_peak();
@@ -205,6 +224,16 @@ impl Accounting {
         self.keys.len + self.values.len
     }
 
+    // Key and value bytes of volatile entries. These totals bound what the
+    // volatile-ttl policy can free without walking the deadline index.
+    pub(super) fn volatile_bytes(&self) -> usize {
+        self.volatile
+    }
+
+    pub(super) fn volatile_changed(&mut self, old: usize, new: usize) {
+        self.volatile = self.volatile - old + new;
+    }
+
     pub(super) fn observe_peak(&mut self) {
         self.peak = self.peak.max(self.keys.len + self.values.len);
     }
@@ -212,8 +241,10 @@ impl Accounting {
     pub(super) fn removed(&mut self, key: &Vec<u8>, entry: &super::Entry, cause: super::Removal) {
         self.keys.remove(Bytes::of(key));
         self.values.remove(entry.value.usage());
+        self.volatile -= entry.volatile_bytes(key);
         match cause {
             super::Removal::Explicit => self.deletions = self.deletions.saturating_add(1),
+            super::Removal::Evicted => self.evicted = self.evicted.saturating_add(1),
             super::Removal::Immediate => self.record_expiration(),
             super::Removal::Lazy => {
                 self.record_expiration();
@@ -237,6 +268,7 @@ impl Accounting {
     pub(super) fn cleared(&mut self, count: usize) {
         self.keys = Bytes::default();
         self.values = Bytes::default();
+        self.volatile = 0;
         self.deletions = self.deletions.saturating_add(count as u64);
     }
 

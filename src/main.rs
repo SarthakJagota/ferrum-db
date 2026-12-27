@@ -1,5 +1,6 @@
 use ferrumdb::persistence::{AofConfig, FsyncPolicy, PersistenceConfig, RecoveryPolicy};
 use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
+use ferrumdb::storage::EvictionPolicy;
 use std::collections::HashSet;
 use std::env;
 use std::io::{self, BufRead};
@@ -12,7 +13,7 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --queue-capacity COUNT  Dedicated inbox size 1..=65536 (default 1024)
   --max-clients COUNT     Positive connection limit (default 128)
   --maxmemory SIZE        Logical key and value bytes (0 is unlimited), e.g. 64MiB
-  --maxmemory-policy noeviction Reject writes that would grow beyond the budget
+  --maxmemory-policy POLICY noeviction (default), allkeys-lru, allkeys-lfu or volatile-ttl
   --idle-timeout SECONDS  Read inactivity threshold (default 0, disabled)
   --write-timeout SECONDS Positive whole-response write deadline (default 30)
   --shutdown-grace SECONDS Positive drain window before socket closure (default 5)
@@ -154,9 +155,9 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                     .ok_or("--maxmemory requires a nonnegative byte size (B, KiB, MiB, or GiB)")?;
             }
             "--maxmemory-policy" => {
-                if !value.eq_ignore_ascii_case("noeviction") {
-                    return Err("--maxmemory-policy requires noeviction".into());
-                }
+                config.maxmemory_policy = EvictionPolicy::from_name(&value).ok_or(
+                    "--maxmemory-policy requires noeviction, allkeys-lru, allkeys-lfu or volatile-ttl",
+                )?;
             }
             "--max-clients" => {
                 config.max_clients = value
@@ -478,12 +479,23 @@ mod tests {
             "--maxmemory 5.5GiB",
             "--maxmemory 5TB",
             "--maxmemory B",
-            "--maxmemory-policy allkeys-lru",
-            "--maxmemory-policy allkeys-lfu",
+            "--maxmemory-policy",
+            "--maxmemory-policy volatile-lru",
+            "--maxmemory-policy lru",
+            "--maxmemory-policy allkeys-lru --maxmemory-policy allkeys-lfu",
             "--maxmemory 1 --maxmemory 2",
             "--maxmemory 184467440737095516160",
         ] {
             assert!(action(args).is_err(), "{args}");
+        }
+        for policy in EvictionPolicy::ALL {
+            for name in [policy.name().to_owned(), policy.name().to_uppercase()] {
+                let args = format!("--maxmemory 1 --maxmemory-policy {name}");
+                let Action::Serve(config, _, _) = action(&args).unwrap() else {
+                    panic!("expected server")
+                };
+                assert_eq!(config.maxmemory_policy, policy);
+            }
         }
         let overflow = format!("--maxmemory {}KiB", usize::MAX);
         assert!(action(&overflow).is_err());

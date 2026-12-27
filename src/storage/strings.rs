@@ -65,7 +65,12 @@ impl Store {
         let deadline = entry.and_then(|entry| entry.expires_at);
         let result = current
             .and_then(|n| calculate(n).ok_or(StorageError::IntegerOverflow))
-            .inspect_err(|_| self.accounting.failed())?;
+            .inspect_err(|_| {
+                self.accounting.failed();
+                if let Some(entry) = entry {
+                    self.access.touch(entry.node);
+                }
+            })?;
         let bytes = result.to_string().into_bytes();
         self.check_value_memory(&key, bytes.len(), now)?;
         write_entry(
@@ -74,6 +79,7 @@ impl Store {
             deadline,
             &mut self.accounting,
             &mut self.deadlines,
+            &mut self.access,
             &mut self.effects,
         );
         self.accounting.observe_peak();
@@ -94,11 +100,12 @@ impl Store {
     ) -> Result<Option<usize>, StorageError> {
         let now = self.operation_time();
         self.expire_if_needed(&key, now);
-        let old_len = self
-            .entries
-            .get(key.as_slice())
-            .map_or(0, |entry| entry.value.len());
+        let entry = self.entries.get(key.as_slice());
+        let old_len = entry.map_or(0, |entry| entry.value.len());
         if !fits(old_len, suffix.len()) {
+            if let Some(entry) = entry {
+                self.access.touch(entry.node);
+            }
             return Ok(None);
         }
         let len =
@@ -112,14 +119,19 @@ impl Store {
                     None,
                     &mut self.accounting,
                     &mut self.deadlines,
+                    &mut self.access,
                     &mut self.effects,
                 );
             }
             MapEntry::Occupied(mut slot) => {
+                self.access.touch(slot.get().node);
+                let volatile = slot.get().volatile_bytes(slot.key());
                 let Value::String(bytes) = &mut slot.get_mut().value;
                 let before = Bytes::of(bytes);
                 bytes.extend_from_slice(&suffix);
                 self.accounting.changed(before, Bytes::of(bytes));
+                self.accounting
+                    .volatile_changed(volatile, slot.get().volatile_bytes(slot.key()));
                 record_put(&mut self.effects, slot.key(), slot.get());
             }
         }
