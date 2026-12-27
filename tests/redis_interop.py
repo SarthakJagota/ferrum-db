@@ -332,6 +332,35 @@ def verify_memory_budget(engine):
             check("Write after DEL", client.set(b"b", b"other"), True)
 
 
+def verify_eviction(engine):
+    # Four entries of one key byte and one value byte fit. a is the oldest
+    # and the most used. b has the nearest deadline.
+    survivors = {"allkeys-lru": [None, b"2", b"3", b"4", b"5"],
+                 "allkeys-lfu": [b"1", None, b"3", b"4", b"5"],
+                 "volatile-ttl": [b"1", None, b"3", b"4", b"5"]}
+    for policy, expected in survivors.items():
+        with local_server(engine, "--maxmemory", "8", "--maxmemory-policy", policy) as (port, _):
+            with redis.Redis(host="127.0.0.1", port=port, protocol=2, driver_info=None,
+                             max_connections=1, socket_timeout=5, socket_connect_timeout=5) as client:
+                check("SET a", client.set(b"a", b"1", ex=2000), True)
+                check("GET a twice", [client.get(b"a"), client.get(b"a")], [b"1", b"1"])
+                check("SET b", client.set(b"b", b"2", ex=1000), True)
+                check("MSET c d", client.mset({b"c": b"3", b"d": b"4"}), True)
+                check("SET e evicts one key", client.set(b"e", b"5"), True)
+                check(f"{policy} survivors", client.mget(b"a", b"b", b"c", b"d", b"e"), expected)
+                try:
+                    client.set(b"big", b"123456")
+                except redis.exceptions.OutOfMemoryError:
+                    print("SET larger than maxmemory -> OutOfMemoryError")
+                else:
+                    raise AssertionError("expected OOM for an oversized value")
+                check("Failed SET evicted nothing", client.dbsize(), 4)
+                check("INFO policy", client.info("memory")["maxmemory_policy"], policy)
+                stats = client.info("stats")
+                check("evicted_keys", stats["evicted_keys"], 1)
+                check("expired_keys", stats["expired_keys"], 0)
+
+
 if __name__ == "__main__":
     for selected in ("mutex", "dedicated"):
         with local_server(selected) as (tcp_port, package_version):
@@ -340,4 +369,5 @@ if __name__ == "__main__":
             verify_idle(tcp_port)
         verify_persistence(selected)
         verify_memory_budget(selected)
+        verify_eviction(selected)
     print("All 23 FerrumDB server commands verified on both engines. Isolated servers stopped.")
