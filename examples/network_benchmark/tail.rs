@@ -328,6 +328,7 @@ mod tests {
             "--duration-ms 10 --workload read-heavy --clients 64",
             "--duration-ms 10 --workload get --depth 64",
             "--duration-ms 10 --workload shared --depth 16",
+            "--duration-ms 10 --workload set --depth 16 --ttl-ms 600000",
         ] {
             assert!(
                 Config::parse(args.split_whitespace().map(String::from)).is_ok(),
@@ -344,7 +345,9 @@ mod tests {
             "--duration-ms 10 --operations 50",
             "--rate 25000",
             "--duration-ms 5 --depth 2",
-            "--duration-ms 10 --workload set --depth 2",
+            "--duration-ms 10 --workload read-heavy --depth 2",
+            "--duration-ms 10 --workload shared --ttl-ms 600000",
+            "--duration-ms 10 --workload set --ttl-ms 100",
             "--duration-ms 10 --workload get --depth 4 --rate 100",
             "--duration-ms 10 --rate 200001 --workload get",
         ] {

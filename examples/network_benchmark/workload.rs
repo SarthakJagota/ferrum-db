@@ -14,6 +14,8 @@ pub struct Config {
     pub depth: usize,
     pub duration_ms: u64,
     pub rate: u64,
+    /// Relative PX lifetime on every SET. Zero writes persistent keys.
+    pub ttl_ms: u64,
 }
 
 impl Config {
@@ -32,6 +34,7 @@ impl Config {
             depth: 1,
             duration_ms: 0,
             rate: 0,
+            ttl_ms: 0,
         };
         let mut duration_set = false;
         let mut operations_set = false;
@@ -55,6 +58,7 @@ impl Config {
                     c.duration_ms = x.parse().map_err(|_| bad())?;
                 }
                 "--rate" => c.rate = x.parse().map_err(|_| bad())?,
+                "--ttl-ms" => c.ttl_ms = x.parse().map_err(|_| bad())?,
                 "--keys" => c.keys = x.parse().map_err(|_| bad())?,
                 "--size" => c.size = x.parse().map_err(|_| bad())?,
                 "--warmup" => c.warmup = x.parse().map_err(|_| bad())?,
@@ -67,7 +71,7 @@ impl Config {
             && (operations_set
                 || !(1..=30000).contains(&c.duration_ms)
                 || (c.depth != 1
-                    && (c.rate != 0 || !matches!(c.workload.as_str(), "get" | "shared")))
+                    && (c.rate != 0 || !matches!(c.workload.as_str(), "get" | "set" | "shared")))
                 || !matches!(
                     c.workload.as_str(),
                     "ping" | "get" | "shared" | "independent" | "set" | "read-heavy"
@@ -77,6 +81,13 @@ impl Config {
             || (c.rate > 0 && (!duration_set || c.rate > 200000 || c.workload != "get"))
         {
             return Err(Error::other("invalid duration or arrival workload"));
+        }
+        // Lifetimes must outlast any run, since every read is checked for a hit.
+        if c.ttl_ms != 0
+            && (!(60_000..=86_400_000).contains(&c.ttl_ms)
+                || !matches!(c.workload.as_str(), "get" | "set" | "read-heavy"))
+        {
+            return Err(Error::other("invalid lifetime workload"));
         }
         let ip = host
             .parse()
@@ -198,6 +209,9 @@ pub fn prepare(c: &Config, prefix: &str) -> Vec<Op> {
             get.push(k.clone());
             set.extend([k, value.clone()]);
             values.push(Frame::BulkString(value));
+        }
+        if c.ttl_ms != 0 {
+            set.extend([b"PX".to_vec(), c.ttl_ms.to_string().into_bytes()]);
         }
         ops.push(Op {
             wire: request(get),
