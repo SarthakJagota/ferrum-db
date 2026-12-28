@@ -116,6 +116,8 @@ impl Batch {
             self.invalid = true;
             return;
         }
+        // Size the usual one-effect frame once, with its prefix and checksum.
+        self.wire.reserve(8 + bytes + 4);
         if self.wire.is_empty() {
             self.wire.resize(8, 0);
         }
@@ -327,9 +329,10 @@ pub(super) fn decode(mut payload: &[u8]) -> io::Result<Vec<Effect<'_>>> {
     Ok(result)
 }
 
-// IEEE CRC-32 for accidental corruption detection.
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0; 256];
+// IEEE CRC-32 for accidental corruption detection. Table k holds the effect
+// of a byte followed by k zero bytes, so eight lookups advance eight bytes.
+const fn crc_tables() -> [[u32; 256]; 8] {
+    let mut tables = [[0; 256]; 8];
     let mut index = 0;
     while index < 256 {
         let mut value = index as u32;
@@ -338,18 +341,40 @@ const fn crc_table() -> [u32; 256] {
             value = (value >> 1) ^ if value & 1 == 0 { 0 } else { 0xedb8_8320 };
             bit += 1;
         }
-        table[index] = value;
+        tables[0][index] = value;
         index += 1;
     }
-    table
+    let mut table = 1;
+    while table < 8 {
+        let mut index = 0;
+        while index < 256 {
+            let value = tables[table - 1][index];
+            tables[table][index] = tables[0][(value & 0xff) as usize] ^ (value >> 8);
+            index += 1;
+        }
+        table += 1;
+    }
+    tables
 }
 
 pub(super) fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = crc_table();
-    !bytes.iter().fold(!0, |crc, &byte| {
-        TABLE[((crc as u8) ^ byte) as usize] ^ (crc >> 8)
+    static TABLES: [[u32; 256]; 8] = crc_tables();
+    let (blocks, tail) = bytes.as_chunks::<8>();
+    let crc = blocks.iter().fold(!0u32, |crc, block| {
+        let mixed = (u64::from_le_bytes(*block) ^ u64::from(crc)).to_le_bytes();
+        // The first byte has the seven others behind it.
+        mixed
+            .iter()
+            .zip(TABLES.iter().rev())
+            .fold(0, |sum, (&byte, table)| sum ^ table[usize::from(byte)])
+    });
+    !tail.iter().fold(crc, |crc, &byte| {
+        TABLES[0][usize::from(crc as u8 ^ byte)] ^ (crc >> 8)
     })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hot_paths;

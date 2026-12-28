@@ -53,6 +53,45 @@ fn binary_batch_has_explicit_little_endian_lengths_and_deadline() {
 }
 
 #[test]
+fn checksum_matches_the_bitwise_definition_at_every_length_and_alignment() {
+    fn reference(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+            })
+        })
+    }
+    let mut seed = 1u32;
+    let data: Vec<u8> = (0..4096)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        })
+        .collect();
+    for start in 0..8 {
+        for length in 0..=40 {
+            let bytes = &data[start..start + length];
+            assert_eq!(crc32(bytes), reference(bytes), "{start}+{length}");
+        }
+    }
+    assert_eq!(crc32(&data), reference(&data));
+    for bytes in [[0u8; 33], [0xff; 33]] {
+        assert_eq!(crc32(&bytes), reference(&bytes));
+    }
+}
+
+#[test]
+fn single_effect_frame_is_sized_once() {
+    let value = [7; 1000];
+    let mut batch = Batch::default();
+    batch.push(Effect::Put(b"key", &value, None));
+    let buffer = batch.wire.as_ptr();
+    let wire = batch.finish().unwrap();
+    assert_eq!(wire.as_ptr(), buffer);
+    assert_eq!(wire.len(), 8 + put_size(3, 1000).unwrap() + 4);
+}
+
+#[test]
 fn maximum_stored_value_is_accepted_and_larger_values_are_rejected() {
     let mut large = vec![0xff; MAX_BULK];
     let mut batch = Batch::default();
