@@ -44,7 +44,7 @@ All integers are unsigned little-endian. Every file starts with 12 bytes. The fi
 | --- | --- |
 | Payload size | Four bytes, from 9 through 67,108,864 |
 | Payload | A four-byte positive effect count (up to 131,072), then exactly that many effects |
-| Checksum | Four bytes of IEEE CRC-32 over the length prefix and payload |
+| Checksum | Four bytes of IEEE CRC-32 over the length prefix and payload. Computed eight bytes at a time since Phase 10A, with unchanged values |
 
 Effects use a one-byte tag.
 

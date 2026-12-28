@@ -1,5 +1,7 @@
 # FerrumDB network benchmarks
 
+> The [Phase 10A comparison](performance.md) has the newest results. The pipeline figures below predate grouped replies. The duration client now also accepts pipelined SET, and `--ttl-ms` gives every written key a lifetime.
+
 ## Phase 6D matched comparison
 
 The [engine comparison](execution-engines.md) uses fresh release binaries on private loopback ports. [Results, CSVs and charts](../benchmarks/results/engine_comparison/report.md) are independent of the earlier datasets. The duration client now supports SET and the 90/10 mix at depth one and whole-batch GET and shared INCR at greater depths. Fixed arrivals remain depth-one GET. Every full run uses the same seed-derived key prefix because the comparison runner starts a new server for every case.

@@ -34,7 +34,7 @@ The observer waits for expiration counters and verifies the physical count befor
 
 ## Engine selection
 
-Both engines use the same TCP workers. The default mutex design is detailed below. With `--engine dedicated`, the listener records admission locally before spawning the worker. Each worker submits a decoded frame, waits for its private reply and finishes writing before it submits another frame. The database thread alone updates storage, command and protocol counters. Its nonblocking reply send leaves it free to handle another client even when a TCP reader stalls.
+Both engines use the same TCP workers. The default mutex design is detailed below. With `--engine dedicated`, the listener records admission locally before spawning the worker. Each worker submits a decoded frame and waits for its private reply before it submits another. Replies to frames from the same read are sent together. The database thread alone updates storage, command and protocol counters. Its nonblocking reply send leaves it free to handle another client even when a TCP reader stalls.
 
 Queue capacity limits pending messages. A full queue parks producers, while the listener remains independent of the inbox. Commands serialize in dequeue order and other clients may run between pipeline entries. [Execution engines](execution-engines.md) covers bounded submission, owner exit and the [matched results](../benchmarks/results/engine_comparison/report.md).
 
