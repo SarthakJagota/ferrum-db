@@ -2,10 +2,17 @@
 
 ## Resume here
 
-- **Complete:** Phases 1 through 9. Phase 9B finished memory management.
+- **Complete:** Phases 1 through 9 and Phase 10A, the final performance optimization.
 - **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets and four eviction policies. No external runtime dependencies.
-- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown.
+- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown. In ten alternating Phase 10A runs it failed once on the Phase 9 code and twice on the new code.
+- **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can also exceed its 5-second limit. It failed 7 of 9 such runs on the Phase 9 code and takes about 10 ms alone.
 - **Next steps from the roadmap:** more data structures, replication, checks with redis-cli and a real Redis server, CI and Docker.
+
+## Phase 10A
+
+Replies to pipelined commands now share a send, limited to 64 KiB or 250 µs of waiting. Journal frames use a faster checksum with the same values and format. Pipelined throughput rose about 1.6 to 3.8 times on in-memory GET, SET and INCR. The 300 ms stalls seen in 52 of 60 earlier pipelined mutex runs did not recur. Single commands per round trip did not change measurably. A flat deadline index was tested and rejected. [Measurements, method and limits](performance.md)
+
+The project has **421 default Rust tests**, **425 all-feature Rust tests** and **36 Python tests**, plus seven ignored measurements. All 417 Phase 9B test names remain. The default debug and all-feature suites passed completely. The release suite had one failure, the intermittent idle-deadline test above. The redis-py 8.2.1 checks passed on both engines, and old and new builds recovered each other's journals.
 
 ## Phase 9B and Phase 9 completion
 

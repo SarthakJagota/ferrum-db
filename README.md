@@ -269,6 +269,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Optional append-only persistence and strict startup recovery
 - [x] Every-second journal sync, explicit tail repair with backup and crash recovery verification
 - [x] Snapshot creation, explicit restoration and synchronous AOF compaction
+- [x] Measured final optimization with [matched before-and-after results](docs/performance.md)
 - [ ] Primary-replica replication
 - [ ] Reproducible performance benchmarks against Redis
 - [ ] CI/CD and Docker deployment
@@ -374,6 +375,8 @@ Run `cargo run --example storage_stats` to see how replacement, append, conditio
 Logical bytes and retained capacities describe different parts of memory usage. Capacity fields exclude map buckets, allocator metadata, fragmentation, stack space and values returned to the caller. `INFO MEMORY` reports the logical budget and retained capacities separately. [Accounting and verification](docs/architecture.md#phase-4c-memory-accounting)
 
 ## Network performance
+
+Phase 10A grouped pipelined replies and sped up journal checksums. With eight clients and 16 commands per batch, median GET throughput rose from **207,905 to 628,007 commands/s** and SET from **187,137 to 445,625**. Commands sent one at a time did not change measurably. See the [measurements, charts and rejected ideas](docs/performance.md).
 
 The [fixed-duration experiments](benchmarks/results/tail_latency/report.md) measure p99.9 and p99.99, compare worker progress and match individual GET delays to server lock timings. Run `python -B benchmarks/tail_runner.py --output target/tail-smoke` for an isolated smoke test.
 
