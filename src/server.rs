@@ -18,6 +18,8 @@ use crate::storage::{EvictionPolicy, Store};
 mod dedicated;
 #[cfg(test)]
 mod expiration;
+#[cfg(test)]
+mod hot_paths;
 mod maintenance;
 #[cfg(feature = "lock-metrics")]
 mod metrics;
@@ -621,7 +623,7 @@ fn handle_connection(
     let mut timings = metrics::WorkerTimings::new(stream.peer_addr()?.port());
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
-    let mut output = Vec::new();
+    let mut replies = Replies::new(stream, config.write_timeout);
 
     loop {
         // Database execution and response delivery consume no idle budget.
@@ -639,12 +641,8 @@ fn handle_connection(
                     if decoder.finish().is_err() {
                         worker.protocol_error()?;
                         // A peer that half-closed its write side can still read errors.
-                        reply(
-                            stream,
-                            &mut output,
-                            Frame::Error("ERR truncated request".into()),
-                            config.write_timeout,
-                        )?;
+                        replies.push(Frame::Error("ERR truncated request".into()))?;
+                        replies.flush()?;
                         return Ok(Close::Other);
                     }
                     return Ok(Close::Eof);
@@ -664,61 +662,122 @@ fn handle_connection(
             }
         };
 
-        // A read may end inside a frame or contain several pipelined requests.
-        let mut remaining = &input[..count];
-        while !remaining.is_empty() {
-            let (used, request) = match decoder.feed(remaining) {
-                Ok(result) => result,
-                // There is no reliable next frame boundary after a framing error.
-                Err(_) => {
-                    if handle.draining() {
-                        return Ok(Close::Other);
-                    }
-                    worker.protocol_error()?;
-                    reply(
-                        stream,
-                        &mut output,
-                        Frame::Error("ERR protocol error".into()),
-                        config.write_timeout,
-                    )?;
-                    return Ok(Close::Other);
-                }
-            };
-            if used == 0 || used > remaining.len() {
-                return Err(io::Error::other("invalid decoder progress"));
-            }
-            remaining = &remaining[used..];
-            if let Some(request) = request {
-                // Passing this gate admits exactly one command, even if it
-                // must then wait for a guard or a bounded inbox slot.
-                if handle.draining() {
-                    return Ok(Close::Other);
-                }
-                let response = worker.execute(
-                    request,
-                    #[cfg(feature = "lock-metrics")]
-                    &mut timings,
-                )?;
-                reply(stream, &mut output, response, config.write_timeout)?;
-            }
+        // Replies to commands that already ran are owed to the client however
+        // this input ended, including on shutdown and protocol errors.
+        let outcome = answer(
+            &input[..count],
+            &mut decoder,
+            &mut worker,
+            handle,
+            &mut replies,
+            #[cfg(feature = "lock-metrics")]
+            &mut timings,
+        );
+        replies.flush()?;
+        if let Some(reason) = outcome? {
+            return Ok(reason);
         }
     }
 }
 
-fn reply(
-    mut stream: &TcpStream,
-    output: &mut Vec<u8>,
-    response: Frame,
+/// Execute every complete request in one read. It may end inside a frame or
+/// contain several pipelined requests. A returned reason closes the connection.
+fn answer(
+    mut remaining: &[u8],
+    decoder: &mut IncrementalDecoder,
+    worker: &mut Worker,
+    handle: &ShutdownHandle,
+    replies: &mut Replies<'_>,
+    #[cfg(feature = "lock-metrics")] timings: &mut metrics::WorkerTimings,
+) -> io::Result<Option<Close>> {
+    while !remaining.is_empty() {
+        let (used, request) = match decoder.feed(remaining) {
+            Ok(result) => result,
+            // There is no reliable next frame boundary after a framing error.
+            Err(_) => {
+                if !handle.draining() {
+                    worker.protocol_error()?;
+                    replies.push(Frame::Error("ERR protocol error".into()))?;
+                }
+                return Ok(Some(Close::Other));
+            }
+        };
+        if used == 0 || used > remaining.len() {
+            return Err(io::Error::other("invalid decoder progress"));
+        }
+        remaining = &remaining[used..];
+        if let Some(request) = request {
+            // Passing this gate admits exactly one command, even if it
+            // must then wait for a guard or a bounded inbox slot.
+            if handle.draining() {
+                return Ok(Some(Close::Other));
+            }
+            let response = worker.execute(
+                request,
+                #[cfg(feature = "lock-metrics")]
+                timings,
+            )?;
+            replies.push(response)?;
+        }
+    }
+    Ok(None)
+}
+
+/// Encoded replies waiting for one send. Pipelined requests that arrived
+/// together share it. The buffer is always flushed before the next read.
+struct Replies<'a> {
+    stream: &'a TcpStream,
     timeout: Duration,
-) -> io::Result<()> {
-    output.clear();
-    encode(&response, output)?;
-    drop(response);
-    // Nonblocking sends make the deadline apply to the entire encoded reply.
-    // Never leave a slow reader in an uninterruptible blocking write.
-    stream.set_nonblocking(true)?;
-    write_response(&mut stream, output, timeout)?;
-    stream.set_nonblocking(false)
+    output: Vec<u8>,
+    /// When the oldest waiting reply was completed.
+    oldest: Instant,
+    max_wait: Duration,
+}
+
+impl<'a> Replies<'a> {
+    /// Send early once this much is waiting, before running another command.
+    /// A buffer therefore holds less than this plus one encoded reply.
+    const FLUSH_AT: usize = 64 * 1024;
+
+    /// Send once a completed reply has waited this long. Behind slow commands
+    /// grouping saves nothing, and the pause lets other clients take the lock.
+    const MAX_WAIT: Duration = Duration::from_micros(250);
+
+    fn new(stream: &'a TcpStream, timeout: Duration) -> Self {
+        Self {
+            stream,
+            timeout,
+            output: Vec::new(),
+            oldest: Instant::now(),
+            max_wait: Self::MAX_WAIT,
+        }
+    }
+
+    fn push(&mut self, response: Frame) -> io::Result<()> {
+        if self.output.is_empty() {
+            self.oldest = Instant::now();
+        }
+        encode(&response, &mut self.output)?;
+        drop(response);
+        if self.output.len() >= Self::FLUSH_AT || self.oldest.elapsed() >= self.max_wait {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.output.is_empty() {
+            return Ok(());
+        }
+        // Nonblocking sends make the deadline apply to the entire buffer.
+        // Never leave a slow reader in an uninterruptible blocking write.
+        self.stream.set_nonblocking(true)?;
+        let result = write_response(&mut self.stream, &self.output, self.timeout);
+        // Never resend after a failure. Some of these bytes may have left.
+        self.output.clear();
+        result?;
+        self.stream.set_nonblocking(false)
+    }
 }
 
 fn write_response(writer: &mut impl Write, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
@@ -777,6 +836,122 @@ mod tests {
                 .kind(),
             ErrorKind::WriteZero
         );
+    }
+
+    const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
+
+    // Replies that only the size limit or an explicit flush can send.
+    fn patient(socket: &TcpStream) -> Replies<'_> {
+        let mut replies = Replies::new(socket, Duration::from_secs(5));
+        replies.max_wait = Duration::MAX;
+        replies
+    }
+
+    fn connected() -> (TcpStream, TcpStream) {
+        let listener = bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (client, listener.accept().unwrap().0)
+    }
+
+    // Feed one read to a fresh worker, leaving unsent replies in the buffer.
+    fn answer_once(
+        input: &[u8],
+        state: ServerState,
+        replies: &mut Replies<'_>,
+    ) -> io::Result<Option<Close>> {
+        let handle = state.runtime.lifecycle.clone();
+        answer(
+            input,
+            &mut IncrementalDecoder::new(),
+            &mut Worker::Mutex(Arc::new(Mutex::new(state))),
+            &handle,
+            replies,
+            #[cfg(feature = "lock-metrics")]
+            &mut metrics::WorkerTimings::new(0),
+        )
+    }
+
+    #[test]
+    fn pipelined_replies_share_one_buffer_and_completed_ones_survive_early_exits() {
+        let (_client, socket) = connected();
+        let new_state = || ServerState::new(ShutdownHandle::new(1));
+
+        let mut replies = patient(&socket);
+        let outcome = answer_once(
+            &[PING, PING, &PING[..5]].concat(),
+            new_state(),
+            &mut replies,
+        );
+        assert!(matches!(outcome, Ok(None)));
+        assert_eq!(replies.output, b"+PONG\r\n+PONG\r\n");
+
+        let mut replies = patient(&socket);
+        let outcome = answer_once(&[PING, b"!", PING].concat(), new_state(), &mut replies);
+        assert!(matches!(outcome, Ok(Some(Close::Other))));
+        assert_eq!(replies.output, b"+PONG\r\n-ERR protocol error\r\n");
+
+        // The failed append starts a shutdown in the middle of the pipeline.
+        let mut state = new_state();
+        state.aof = Some(Aof::read_only_for_test(
+            std::fs::File::open("Cargo.toml").unwrap(),
+        ));
+        let set = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n";
+        let mut replies = patient(&socket);
+        let outcome = answer_once(&[PING, set, PING].concat(), state, &mut replies);
+        assert!(matches!(outcome, Ok(Some(Close::Other))));
+        let Frame::Error(message) = aof_error() else {
+            unreachable!()
+        };
+        assert_eq!(
+            replies.output,
+            format!("+PONG\r\n-{message}\r\n").as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_reply_that_waited_too_long_is_sent_with_the_next_one() {
+        let (mut client, socket) = connected();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut replies = patient(&socket);
+        replies.push(Frame::Integer(1)).unwrap();
+        assert_eq!(replies.output, b":1\r\n");
+        replies.max_wait = Duration::ZERO;
+        replies.push(Frame::Integer(2)).unwrap();
+        assert!(replies.output.is_empty());
+        let mut received = [0; 8];
+        client.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b":1\r\n:2\r\n");
+    }
+
+    #[test]
+    fn waiting_replies_are_sent_at_the_limit_and_dropped_after_a_failed_send() {
+        let (mut client, socket) = connected();
+        let mut replies = patient(&socket);
+        let half = vec![b'x'; Replies::FLUSH_AT / 2];
+        replies.push(Frame::BulkString(half.clone())).unwrap();
+        assert!(!replies.output.is_empty());
+        let reader = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            client.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        replies.push(Frame::BulkString(half)).unwrap();
+        assert!(replies.output.is_empty());
+        replies.flush().unwrap();
+
+        // A zero budget fails before the first byte. Nothing may be retried.
+        replies.timeout = Duration::ZERO;
+        replies.push(Frame::Integer(1)).unwrap();
+        assert_eq!(replies.flush().unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(replies.output.is_empty());
+        replies.flush().unwrap();
+        drop(socket);
+        let mut expected = format!("${}\r\n", Replies::FLUSH_AT / 2).into_bytes();
+        expected.resize(expected.len() + Replies::FLUSH_AT / 2, b'x');
+        expected.extend_from_slice(b"\r\n");
+        assert_eq!(reader.join().unwrap(), expected.repeat(2));
     }
 
     #[test]
