@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 945 1234" role="img" font-family="Segoe UI, sans-serif"><title>Commands per second</title>
+<rect width="945" height="1234" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="20" fill="#191919" text-anchor="start" font-weight="600">Commands per second</text>
+<text x="24.0" y="58.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">Bars are medians, lines span every repetition</text>
+<rect x="235" y="76" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="253.0" y="87.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Before</text>
+<rect x="325" y="76" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="343.0" y="87.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">After</text>
+<path d="M235.0 100.0L235.0 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="235.0" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0</text>
+<path d="M338.3 100.0L338.3 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="338.3" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">50</text>
+<path d="M441.7 100.0L441.7 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="441.7" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">100</text>
+<path d="M545.0 100.0L545.0 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="545.0" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">150</text>
+<path d="M648.3 100.0L648.3 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="648.3" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">200</text>
+<path d="M751.7 100.0L751.7 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="751.7" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">250</text>
+<path d="M855.0 100.0L855.0 1176.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="855.0" y="1194.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">300</text>
+<text x="545.0" y="1216.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">Thousand commands per second</text>
+<text x="221.0" y="124.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get</text>
+<path d="M235 106h266.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get, before: 131 (124.9–143.9)</title></path>
+<path d="M493.2 112.0L532.4 112.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 120h269.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get, after: 132.1 (122.5–143.2)</title></path>
+<path d="M488.1 126.0L531.0 126.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="162.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set</text>
+<path d="M235 144h269.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set, before: 132.2 (122.1–140.9)</title></path>
+<path d="M487.4 150.0L526.1 150.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 158h271.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set, after: 133.5 (126.9–140.4)</title></path>
+<path d="M497.2 164.0L525.1 164.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="200.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get c32</text>
+<path d="M235 182h337.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get c32, before: 165 (150.9–179)</title></path>
+<path d="M546.9 188.0L604.9 188.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 196h338.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get c32, after: 165.9 (142.1–174)</title></path>
+<path d="M528.6 202.0L594.5 202.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="238.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get dedicated</text>
+<path d="M235 220h204.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get dedicated, before: 100.9 (85.26–102.4)</title></path>
+<path d="M411.2 226.0L446.6 226.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 234h201.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get dedicated, after: 99.37 (82.11–110.6)</title></path>
+<path d="M404.7 240.0L463.7 240.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="276.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set dedicated</text>
+<path d="M235 258h202.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set dedicated, before: 100.1 (83.96–104.5)</title></path>
+<path d="M408.5 264.0L451.0 264.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 272h200.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set dedicated, after: 99.13 (84.6–102.9)</title></path>
+<path d="M409.8 278.0L447.7 278.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="314.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d4</text>
+<path d="M235 296h443.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get d4, before: 216.7 (194.5–231.7)</title></path>
+<path d="M637.0 302.0L713.8 302.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 310h449.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get d4, after: 219.6 (197.1–233.9)</title></path>
+<path d="M642.3 316.0L718.3 316.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="352.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d16</text>
+<path d="M235 334h444.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get d16, before: 217.2 (209.4–265.7)</title></path>
+<path d="M667.8 340.0L784.2 340.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 348h541.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get d16, after: 263.9 (235.6–276.8)</title></path>
+<path d="M721.8 354.0L807.1 354.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="390.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d64</text>
+<path d="M235 372h569.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get d64, before: 277.2 (181.1–285.1)</title></path>
+<path d="M609.2 378.0L824.2 378.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 386h528.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get d64, after: 257.7 (169.2–279.7)</title></path>
+<path d="M584.7 392.0L813.0 392.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="428.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16</text>
+<path d="M235 410h517.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set d16, before: 252.2 (184.8–262.9)</title></path>
+<path d="M616.8 416.0L778.3 416.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 424h532.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set d16, after: 259.5 (199.6–264.9)</title></path>
+<path d="M647.5 430.0L782.4 430.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="466.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">incr d16</text>
+<path d="M235 448h486.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>incr d16, before: 237.1 (181.3–273.9)</title></path>
+<path d="M609.6 454.0L801.0 454.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 462h531.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>incr d16, after: 259.2 (178.4–262.8)</title></path>
+<path d="M603.7 468.0L778.1 468.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="504.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d16 dedicated</text>
+<path d="M235 486h316.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get d16 dedicated, before: 155.2 (118.5–158.5)</title></path>
+<path d="M479.8 492.0L562.6 492.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 500h307.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get d16 dedicated, after: 150.8 (110.8–158.7)</title></path>
+<path d="M464.0 506.0L562.9 506.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="542.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16 dedicated</text>
+<path d="M235 524h299.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set d16 dedicated, before: 146.8 (110.8–157.3)</title></path>
+<path d="M464.1 530.0L560.2 530.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 538h284.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set d16 dedicated, after: 139.6 (116.5–150.1)</title></path>
+<path d="M475.8 544.0L545.3 544.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="580.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get volatile</text>
+<path d="M235 562h263.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get volatile, before: 129.6 (121.5–135.6)</title></path>
+<path d="M486.1 568.0L515.3 568.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 576h265.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get volatile, after: 130.2 (121.7–130.9)</title></path>
+<path d="M486.6 582.0L505.4 582.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="618.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set volatile</text>
+<path d="M235 600h249.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set volatile, before: 122.6 (113.3–125.8)</title></path>
+<path d="M469.1 606.0L495.0 606.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 614h252.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set volatile, after: 123.9 (114.4–124.2)</title></path>
+<path d="M471.3 620.0L491.7 620.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="656.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get volatile d16</text>
+<path d="M235 638h509.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get volatile d16, before: 248.5 (227.1–261.6)</title></path>
+<path d="M704.3 644.0L775.6 644.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 652h429.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get volatile d16, after: 209.5 (197.9–267.7)</title></path>
+<path d="M644.1 658.0L788.2 658.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="694.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set volatile d16</text>
+<path d="M235 676h381.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set volatile d16, before: 186.3 (141.6–224.6)</title></path>
+<path d="M527.7 682.0L699.2 682.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 690h365.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set volatile d16, after: 179 (178.7–230)</title></path>
+<path d="M604.3 696.0L710.3 696.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="732.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get budget lru d16</text>
+<path d="M235 714h521.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get budget lru d16, before: 254.1 (183.1–271.3)</title></path>
+<path d="M613.4 720.0L795.6 720.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 728h521.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get budget lru d16, after: 254.3 (233.4–259.5)</title></path>
+<path d="M717.3 734.0L771.3 734.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="770.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set budget lru d16</text>
+<path d="M235 752h507.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set budget lru d16, before: 247.6 (163.7–260.4)</title></path>
+<path d="M573.3 758.0L773.1 758.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 766h477.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set budget lru d16, after: 233.2 (173.1–261.6)</title></path>
+<path d="M592.8 772.0L775.7 772.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="808.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lru d16</text>
+<path d="M235 790h418.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set evicting lru d16, before: 204.2 (202.1–213.9)</title></path>
+<path d="M652.6 796.0L677.1 796.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 804h441.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set evicting lru d16, after: 215.8 (83.32–251)</title></path>
+<path d="M407.2 810.0L753.7 810.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="846.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lfu d16</text>
+<path d="M235 828h460.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set evicting lfu d16, before: 224.9 (216–240.1)</title></path>
+<path d="M681.5 834.0L731.2 834.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 842h448.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set evicting lfu d16, after: 219.1 (202.1–245.8)</title></path>
+<path d="M652.7 848.0L742.9 848.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="884.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting ttl d16</text>
+<path d="M235 866h373.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set evicting ttl d16, before: 182.8 (162.7–198.7)</title></path>
+<path d="M571.3 872.0L645.6 872.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 880h374.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set evicting ttl d16, after: 183.3 (157.6–204.8)</title></path>
+<path d="M560.7 886.0L658.2 886.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="922.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no</text>
+<path d="M235 904h94.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set aof no, before: 47.52 (40.13–49.05)</title></path>
+<path d="M317.9 910.0L336.4 910.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 918h84.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set aof no, after: 42.66 (38.42–59.77)</title></path>
+<path d="M314.4 924.0L358.5 924.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="960.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof everysec</text>
+<path d="M235 942h98.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set aof everysec, before: 49.5 (43.71–56.64)</title></path>
+<path d="M325.3 948.0L352.1 948.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 956h98.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set aof everysec, after: 49.45 (43.59–57.62)</title></path>
+<path d="M325.1 962.0L354.1 962.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="998.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always</text>
+<path d="M235 980h2.0q2.0 0 2.0 2.0v7.9q0 2.0 -2.0 2.0H235z" fill="#257de0"><title>set aof always, before: 1.968 (1.897–2.653)</title></path>
+<path d="M238.9 986.0L240.5 986.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 994h2.1q2.1 0 2.1 2.1v7.8q0 2.1 -2.1 2.1H235z" fill="#f47230"><title>set aof always, after: 2.012 (1.788–2.565)</title></path>
+<path d="M238.7 1000.0L240.3 1000.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="1036.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no d16</text>
+<path d="M235 1018h102.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set aof no d16, before: 51.57 (42.85–66.92)</title></path>
+<path d="M323.6 1024.0L373.3 1024.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 1032h101.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set aof no d16, after: 51.25 (40.35–57.33)</title></path>
+<path d="M318.4 1038.0L353.5 1038.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="1074.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always d16</text>
+<path d="M235 1056h2.2q2.2 0 2.2 2.2v7.7q0 2.2 -2.2 2.2H235z" fill="#257de0"><title>set aof always d16, before: 2.085 (1.845–2.538)</title></path>
+<path d="M238.8 1062.0L240.2 1062.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 1070h2.2q2.2 0 2.2 2.2v7.5q0 2.2 -2.2 2.2H235z" fill="#f47230"><title>set aof always d16, after: 2.162 (1.435–2.572)</title></path>
+<path d="M238.0 1076.0L240.3 1076.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="1112.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no 16KiB</text>
+<path d="M235 1094h26.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set aof no 16KiB, before: 14.65 (12.02–15.76)</title></path>
+<path d="M259.9 1100.0L267.6 1100.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 1108h22.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set aof no 16KiB, after: 12.74 (10.52–14.42)</title></path>
+<path d="M256.7 1114.0L264.8 1114.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="1150.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof everysec dedicated</text>
+<path d="M235 1132h107.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set aof everysec dedicated, before: 54.11 (51.82–61.47)</title></path>
+<path d="M342.1 1138.0L362.0 1138.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 1146h108.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set aof everysec dedicated, after: 54.39 (51.55–66.24)</title></path>
+<path d="M341.5 1152.0L371.9 1152.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+</svg>

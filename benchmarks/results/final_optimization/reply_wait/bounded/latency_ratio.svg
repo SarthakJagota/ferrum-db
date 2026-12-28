@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1339 235" role="img" font-family="Segoe UI, sans-serif"><title>Batch latency, after ÷ before</title>
+<rect width="1339" height="235" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="20" fill="#191919" text-anchor="start" font-weight="600">Batch latency, after ÷ before</text>
+<text x="24.0" y="58.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">3 matched repetitions · dot is the median, line spans every repetition · left is faster</text>
+<text x="221.0" y="122.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always d16</text>
+<text x="221.0" y="147.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d64</text>
+<text x="221.0" y="172.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16</text>
+<text x="235.0" y="88.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">p50</text>
+<path d="M444.7 102.0L444.7 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="444.7" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1×</text>
+<path d="M354.4 102.0L354.4 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="354.4" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.5×</text>
+<path d="M535.0 102.0L535.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="535.0" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">2×</text>
+<path d="M235.0 102.0L235.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="235.0" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.2×</text>
+<path d="M444.7 102.0L444.7 193.0" stroke="#666666" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+<path d="M418.2 117.0L438.4 117.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="429.2" cy="117.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof always d16: 0.89× (0.82–0.95×)</title></circle>
+<path d="M337.6 142.0L347.3 142.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="341.7" cy="142.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d64: 0.45× (0.44–0.47×)</title></circle>
+<path d="M361.9 167.0L379.0 167.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="365.3" cy="167.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set d16: 0.54× (0.53–0.60×)</title></circle>
+<text x="583.0" y="88.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">p99</text>
+<path d="M792.7 102.0L792.7 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="792.7" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1×</text>
+<path d="M702.4 102.0L702.4 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="702.4" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.5×</text>
+<path d="M883.0 102.0L883.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="883.0" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">2×</text>
+<path d="M583.0 102.0L583.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="583.0" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.2×</text>
+<path d="M792.7 102.0L792.7 193.0" stroke="#666666" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+<path d="M744.2 117.0L818.1 117.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="793.5" cy="117.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof always d16: 1.01× (0.69–1.22×)</title></circle>
+<path d="M612.5 142.0L644.6 142.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="633.8" cy="142.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d64: 0.30× (0.25–0.32×)</title></circle>
+<path d="M667.9 167.0L766.4 167.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="718.5" cy="167.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set d16: 0.57× (0.38–0.82×)</title></circle>
+<text x="931.0" y="88.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">p99.9</text>
+<path d="M1196.3 102.0L1196.3 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="1196.3" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1×</text>
+<path d="M1161.6 102.0L1161.6 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<path d="M1231.0 102.0L1231.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<path d="M1115.7 102.0L1115.7 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="1115.7" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.2×</text>
+<path d="M1081.0 102.0L1081.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<path d="M1046.3 102.0L1046.3 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="1046.3" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.05×</text>
+<path d="M1000.4 102.0L1000.4 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="1000.4" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.02×</text>
+<path d="M965.7 102.0L965.7 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<path d="M931.0 102.0L931.0 193.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="931.0" y="211.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.005×</text>
+<path d="M1196.3 102.0L1196.3 193.0" stroke="#666666" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+<path d="M1178.8 117.0L1215.9 117.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="1201.1" cy="117.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof always d16: 1.10× (0.71–1.48×)</title></circle>
+<path d="M945.2 142.0L962.8 142.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="957.8" cy="142.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d64: 0.01× (0.01–0.01×)</title></circle>
+<path d="M1115.9 167.0L1188.0 167.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="1125.2" cy="167.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set d16: 0.24× (0.20–0.85×)</title></circle>
+</svg>

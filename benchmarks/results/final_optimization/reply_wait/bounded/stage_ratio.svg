@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 903 1160" role="img" font-family="Segoe UI, sans-serif"><title>Time per operation inside the server, after ÷ before</title>
+<rect width="903" height="1160" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="20" fill="#191919" text-anchor="start" font-weight="600">Time per operation inside the server, after ÷ before</text>
+<text x="24.0" y="58.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">3 matched repetitions · dot is the median, line spans every repetition · left is faster</text>
+<text x="221.0" y="122.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">crc32 64 B</text>
+<text x="221.0" y="147.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">journal frame 64 B</text>
+<text x="221.0" y="172.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">crc32 1024 B</text>
+<text x="221.0" y="197.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">journal frame 1024 B</text>
+<text x="221.0" y="222.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">crc32 4096 B</text>
+<text x="221.0" y="247.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">journal frame 4096 B</text>
+<text x="221.0" y="272.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">crc32 65536 B</text>
+<text x="221.0" y="297.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">journal frame 65536 B</text>
+<text x="221.0" y="322.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">active cleanup 128 64 B</text>
+<text x="221.0" y="347.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get persistent 64 B</text>
+<text x="221.0" y="372.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set persistent 64 B</text>
+<text x="221.0" y="397.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get beside one volatile 64 B</text>
+<text x="221.0" y="422.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set beside one volatile 64 B</text>
+<text x="221.0" y="447.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get volatile 64 B</text>
+<text x="221.0" y="472.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set volatile 64 B</text>
+<text x="221.0" y="497.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get budget noeviction 64 B</text>
+<text x="221.0" y="522.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set budget noeviction 64 B</text>
+<text x="221.0" y="547.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get budget lru 64 B</text>
+<text x="221.0" y="572.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set budget lru 64 B</text>
+<text x="221.0" y="597.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get budget lfu 64 B</text>
+<text x="221.0" y="622.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set budget lfu 64 B</text>
+<text x="221.0" y="647.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lru 64 B</text>
+<text x="221.0" y="672.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lfu 64 B</text>
+<text x="221.0" y="697.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting volatile ttl 64 B</text>
+<text x="221.0" y="722.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">handoff mutex</text>
+<text x="221.0" y="747.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">handoff dedicated</text>
+<text x="221.0" y="772.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">socket mode pair</text>
+<text x="221.0" y="797.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">socket send 70 B</text>
+<text x="221.0" y="822.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">socket send 1120 B</text>
+<text x="221.0" y="847.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set journal no 64 B</text>
+<text x="221.0" y="872.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set journal no 4096 B</text>
+<text x="221.0" y="897.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set journal no 65536 B</text>
+<text x="221.0" y="922.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set journal always 64 B</text>
+<text x="221.0" y="947.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">decode get 64 B</text>
+<text x="221.0" y="972.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">decode set 64 B</text>
+<text x="221.0" y="997.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">decode set 1024 B</text>
+<text x="221.0" y="1022.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">encode bulk 64 B</text>
+<text x="221.0" y="1047.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">encode bulk 1024 B</text>
+<text x="221.0" y="1072.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">encode bulk 16384 B</text>
+<text x="221.0" y="1097.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">wall clock</text>
+<text x="235.0" y="88.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">Nanoseconds per operation</text>
+<path d="M665.4 102.0L665.4 1118.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="665.4" y="1136.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1×</text>
+<path d="M535.9 102.0L535.9 1118.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="535.9" y="1136.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.5×</text>
+<path d="M795.0 102.0L795.0 1118.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="795.0" y="1136.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">2×</text>
+<path d="M364.6 102.0L364.6 1118.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="364.6" y="1136.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.2×</text>
+<path d="M235.0 102.0L235.0 1118.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="235.0" y="1136.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.1×</text>
+<path d="M665.4 102.0L665.4 1118.0" stroke="#666666" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+<path d="M378.5 117.0L475.6 117.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="413.9" cy="117.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>crc32 64 B: 0.26× (0.22–0.36×)</title></circle>
+<text x="809.0" y="122.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.26×</text>
+<path d="M438.9 142.0L463.4 142.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="450.9" cy="142.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>journal frame 64 B: 0.32× (0.30–0.34×)</title></circle>
+<text x="809.0" y="147.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.32×</text>
+<path d="M384.4 167.0L433.7 167.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="395.7" cy="167.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>crc32 1024 B: 0.24× (0.22–0.29×)</title></circle>
+<text x="809.0" y="172.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.24×</text>
+<path d="M382.8 192.0L415.4 192.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="382.9" cy="192.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>journal frame 1024 B: 0.22× (0.22–0.26×)</title></circle>
+<text x="809.0" y="197.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.22×</text>
+<path d="M338.4 217.0L405.2 217.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="360.6" cy="217.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>crc32 4096 B: 0.20× (0.17–0.25×)</title></circle>
+<text x="809.0" y="222.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.20×</text>
+<path d="M362.6 242.0L415.3 242.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="366.6" cy="242.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>journal frame 4096 B: 0.20× (0.20–0.26×)</title></circle>
+<text x="809.0" y="247.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.20×</text>
+<path d="M391.9 267.0L416.4 267.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="403.5" cy="267.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>crc32 65536 B: 0.25× (0.23–0.26×)</title></circle>
+<text x="809.0" y="272.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.25×</text>
+<path d="M332.2 292.0L465.8 292.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="340.4" cy="292.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>journal frame 65536 B: 0.18× (0.17–0.34×)</title></circle>
+<text x="809.0" y="297.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.18×</text>
+<path d="M641.7 317.0L662.9 317.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="653.1" cy="317.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>active cleanup 128 64 B: 0.94× (0.88–0.99×)</title></circle>
+<text x="809.0" y="322.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.94×</text>
+<path d="M577.4 342.0L645.2 342.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="630.3" cy="342.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get persistent 64 B: 0.83× (0.62–0.90×)</title></circle>
+<text x="809.0" y="347.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.83×</text>
+<path d="M662.9 367.0L687.1 367.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="676.1" cy="367.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set persistent 64 B: 1.06× (0.99–1.12×)</title></circle>
+<text x="809.0" y="372.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.06×</text>
+<path d="M680.7 392.0L685.6 392.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="681.3" cy="392.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get beside one volatile 64 B: 1.09× (1.08–1.11×)</title></circle>
+<text x="809.0" y="397.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.09×</text>
+<path d="M671.9 417.0L682.5 417.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="676.6" cy="417.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set beside one volatile 64 B: 1.06× (1.04–1.10×)</title></circle>
+<text x="809.0" y="422.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.06×</text>
+<path d="M644.2 442.0L682.5 442.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="678.0" cy="442.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get volatile 64 B: 1.07× (0.89–1.10×)</title></circle>
+<text x="809.0" y="447.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.07×</text>
+<path d="M666.8 467.0L674.9 467.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="670.4" cy="467.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set volatile 64 B: 1.03× (1.01–1.05×)</title></circle>
+<text x="809.0" y="472.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.03×</text>
+<path d="M668.0 492.0L675.7 492.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="673.6" cy="492.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get budget noeviction 64 B: 1.04× (1.01–1.06×)</title></circle>
+<text x="809.0" y="497.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.04×</text>
+<path d="M640.5 517.0L691.6 517.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="643.7" cy="517.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set budget noeviction 64 B: 0.89× (0.88–1.15×)</title></circle>
+<text x="809.0" y="522.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.89×</text>
+<path d="M638.4 542.0L659.8 542.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="645.7" cy="542.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get budget lru 64 B: 0.90× (0.87–0.97×)</title></circle>
+<text x="809.0" y="547.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.90×</text>
+<path d="M645.7 567.0L675.6 567.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="649.6" cy="567.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set budget lru 64 B: 0.92× (0.90–1.06×)</title></circle>
+<text x="809.0" y="572.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.92×</text>
+<path d="M647.3 592.0L666.1 592.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="657.1" cy="592.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get budget lfu 64 B: 0.96× (0.91–1.00×)</title></circle>
+<text x="809.0" y="597.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.96×</text>
+<path d="M601.8 617.0L676.2 617.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="674.2" cy="617.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set budget lfu 64 B: 1.05× (0.71–1.06×)</title></circle>
+<text x="809.0" y="622.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.05×</text>
+<path d="M642.2 642.0L672.1 642.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="657.7" cy="642.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting lru 64 B: 0.96× (0.88–1.04×)</title></circle>
+<text x="809.0" y="647.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.96×</text>
+<path d="M636.8 667.0L684.2 667.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="670.9" cy="667.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting lfu 64 B: 1.03× (0.86–1.11×)</title></circle>
+<text x="809.0" y="672.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.03×</text>
+<path d="M647.9 692.0L681.6 692.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="676.5" cy="692.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting volatile ttl 64 B: 1.06× (0.91–1.09×)</title></circle>
+<text x="809.0" y="697.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.06×</text>
+<path d="M581.5 717.0L693.9 717.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="668.7" cy="717.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>handoff mutex: 1.02× (0.64–1.16×)</title></circle>
+<text x="809.0" y="722.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.02×</text>
+<path d="M635.1 742.0L675.2 742.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="674.9" cy="742.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>handoff dedicated: 1.05× (0.85–1.05×)</title></circle>
+<text x="809.0" y="747.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.05×</text>
+<path d="M653.1 767.0L669.4 767.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="665.1" cy="767.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>socket mode pair: 1.00× (0.94–1.02×)</title></circle>
+<text x="809.0" y="772.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M654.1 792.0L680.1 792.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="670.7" cy="792.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>socket send 70 B: 1.03× (0.94–1.08×)</title></circle>
+<text x="809.0" y="797.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.03×</text>
+<path d="M658.3 817.0L675.6 817.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="674.1" cy="817.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>socket send 1120 B: 1.05× (0.96–1.06×)</title></circle>
+<text x="809.0" y="822.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.05×</text>
+<path d="M612.0 842.0L758.4 842.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="757.5" cy="842.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set journal no 64 B: 1.64× (0.75–1.64×)</title></circle>
+<text x="809.0" y="847.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.64×</text>
+<path d="M555.6 867.0L577.6 867.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="560.2" cy="867.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set journal no 4096 B: 0.57× (0.56–0.62×)</title></circle>
+<text x="809.0" y="872.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.57×</text>
+<path d="M502.4 892.0L522.2 892.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="512.4" cy="892.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set journal no 65536 B: 0.44× (0.42–0.46×)</title></circle>
+<text x="809.0" y="897.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.44×</text>
+<path d="M630.2 917.0L653.5 917.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="630.3" cy="917.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set journal always 64 B: 0.83× (0.83–0.94×)</title></circle>
+<text x="809.0" y="922.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.83×</text>
+<path d="M664.4 942.0L710.0 942.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="665.7" cy="942.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>decode get 64 B: 1.00× (0.99–1.27×)</title></circle>
+<text x="809.0" y="947.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M634.3 967.0L665.6 967.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="657.6" cy="967.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>decode set 64 B: 0.96× (0.85–1.00×)</title></circle>
+<text x="809.0" y="972.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.96×</text>
+<path d="M671.0 992.0L712.0 992.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="683.6" cy="992.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>decode set 1024 B: 1.10× (1.03–1.28×)</title></circle>
+<text x="809.0" y="997.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.10×</text>
+<path d="M563.7 1017.0L704.2 1017.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="571.6" cy="1017.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>encode bulk 64 B: 0.61× (0.58–1.23×)</title></circle>
+<text x="809.0" y="1022.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.61×</text>
+<path d="M502.7 1042.0L769.3 1042.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="703.5" cy="1042.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>encode bulk 1024 B: 1.23× (0.42–1.74×)</title></circle>
+<text x="809.0" y="1047.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.23×</text>
+<path d="M618.1 1067.0L681.2 1067.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="656.1" cy="1067.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>encode bulk 16384 B: 0.95× (0.78–1.09×)</title></circle>
+<text x="809.0" y="1072.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.95×</text>
+<path d="M649.2 1092.0L702.7 1092.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="665.4" cy="1092.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>wall clock: 1.00× (0.92–1.22×)</title></circle>
+<text x="809.0" y="1097.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+</svg>

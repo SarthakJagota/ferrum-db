@@ -1,0 +1,36 @@
+{
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+  "logical_processors": 12,
+  "available_mib": 5025,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "python": "3.14.3",
+  "git": "629b01a0b6e695652f11ab728ac53d2ed91051fe",
+  "dirty": true,
+  "profile": "release",
+  "server": "127.0.0.1:0, thread per connection, default features",
+  "client": "same host, persistent TCP_NODELAY on, 10 second socket timeouts",
+  "started_utc": "2026-12-28T18:14:47+00:00",
+  "mode": "full",
+  "repetitions": 3,
+  "target_seconds": null,
+  "seed": 314159,
+  "feature": "none",
+  "revisions": {
+    "before": "629b01a0b6e695652f11ab728ac53d2ed91051fe",
+    "after": "WORKTREE"
+  },
+  "window_ms": 3000,
+  "scenarios": [
+    "set aof always d16",
+    "get d64",
+    "set d16"
+  ],
+  "sha256": {
+    "before": "aeebd94aaa0b528b427f1e3e9b9c3c3d268576c211f61662cec1da7514b47b78",
+    "after": "d077c9830de9818eaf91b2abe651c722c17618af6f81851adcc2e44a77ad12c3",
+    "load": "6f76931710aed28202582820217ecf0d0203dd1e6cc23eababe5d9c27efa06e5"
+  },
+  "source_sha256": "41dd378129518eabb3717361ac8da2f26fb5ac9870f99b01b43d667507d0bee7"
+}

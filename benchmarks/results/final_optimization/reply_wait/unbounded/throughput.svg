@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 945 284" role="img" font-family="Segoe UI, sans-serif"><title>Commands per second</title>
+<rect width="945" height="284" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="20" fill="#191919" text-anchor="start" font-weight="600">Commands per second</text>
+<text x="24.0" y="58.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">Bars are medians, lines span every repetition</text>
+<rect x="235" y="76" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="253.0" y="87.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Before</text>
+<rect x="325" y="76" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="343.0" y="87.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">After</text>
+<path d="M235.0 100.0L235.0 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="235.0" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0</text>
+<path d="M338.3 100.0L338.3 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="338.3" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">100</text>
+<path d="M441.7 100.0L441.7 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="441.7" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">200</text>
+<path d="M545.0 100.0L545.0 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="545.0" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">300</text>
+<path d="M648.3 100.0L648.3 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="648.3" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">400</text>
+<path d="M751.7 100.0L751.7 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="751.7" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">500</text>
+<path d="M855.0 100.0L855.0 226.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="855.0" y="244.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">600</text>
+<text x="545.0" y="266.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">Thousand commands per second</text>
+<text x="221.0" y="124.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always d16</text>
+<path d="M235 106h0.7q0.7 0 0.7 0.7v10.6q0 0.7 -0.7 0.7H235z" fill="#257de0"><title>set aof always d16, before: 1.386 (1.379–1.408)</title></path>
+<path d="M236.4 112.0L236.5 112.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 120h0.8q0.8 0 0.8 0.8v10.3q0 0.8 -0.8 0.8H235z" fill="#f47230"><title>set aof always d16, after: 1.619 (1.448–1.66)</title></path>
+<path d="M236.5 126.0L236.7 126.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="162.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d64</text>
+<path d="M235 144h191.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>get d64, before: 189 (183.7–195.3)</title></path>
+<path d="M424.8 150.0L436.8 150.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 158h599.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>get d64, after: 583.8 (581.7–593.1)</title></path>
+<path d="M836.1 164.0L847.9 164.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<text x="221.0" y="200.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16</text>
+<path d="M235 182h199.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#257de0"><title>set d16, before: 196.9 (180–214.1)</title></path>
+<path d="M421.0 188.0L456.2 188.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+<path d="M235 196h443.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0H235z" fill="#f47230"><title>set d16, after: 433.1 (424.5–440.2)</title></path>
+<path d="M673.7 202.0L689.9 202.0" stroke="#191919" stroke-width="1.5" fill="none"/>
+</svg>

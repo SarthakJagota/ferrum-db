@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 903 860" role="img" font-family="Segoe UI, sans-serif"><title>Throughput, after ÷ before</title>
+<rect width="903" height="860" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="20" fill="#191919" text-anchor="start" font-weight="600">Throughput, after ÷ before</text>
+<text x="24.0" y="58.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">3 matched repetitions · dot is the median, line spans every repetition · right is faster</text>
+<text x="221.0" y="122.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get</text>
+<text x="221.0" y="147.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set</text>
+<text x="221.0" y="172.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get c32</text>
+<text x="221.0" y="197.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get dedicated</text>
+<text x="221.0" y="222.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set dedicated</text>
+<text x="221.0" y="247.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d4</text>
+<text x="221.0" y="272.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d16</text>
+<text x="221.0" y="297.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d64</text>
+<text x="221.0" y="322.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16</text>
+<text x="221.0" y="347.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">incr d16</text>
+<text x="221.0" y="372.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get d16 dedicated</text>
+<text x="221.0" y="397.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set d16 dedicated</text>
+<text x="221.0" y="422.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get volatile</text>
+<text x="221.0" y="447.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set volatile</text>
+<text x="221.0" y="472.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get volatile d16</text>
+<text x="221.0" y="497.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set volatile d16</text>
+<text x="221.0" y="522.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">get budget lru d16</text>
+<text x="221.0" y="547.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set budget lru d16</text>
+<text x="221.0" y="572.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lru d16</text>
+<text x="221.0" y="597.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting lfu d16</text>
+<text x="221.0" y="622.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set evicting ttl d16</text>
+<text x="221.0" y="647.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no</text>
+<text x="221.0" y="672.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof everysec</text>
+<text x="221.0" y="697.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always</text>
+<text x="221.0" y="722.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no d16</text>
+<text x="221.0" y="747.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof always d16</text>
+<text x="221.0" y="772.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof no 16KiB</text>
+<text x="221.0" y="797.0" font-size="13" fill="#191919" text-anchor="end" font-weight="400">set aof everysec dedicated</text>
+<text x="235.0" y="88.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">Commands per second</text>
+<path d="M626.4 102.0L626.4 818.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="626.4" y="836.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1×</text>
+<path d="M457.8 102.0L457.8 818.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="457.8" y="836.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.5×</text>
+<path d="M795.0 102.0L795.0 818.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="795.0" y="836.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">2×</text>
+<path d="M235.0 102.0L235.0 818.0" stroke="#e4e4e4" stroke-width="1" fill="none"/>
+<text x="235.0" y="836.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0.2×</text>
+<path d="M626.4 102.0L626.4 818.0" stroke="#666666" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+<path d="M621.5 117.0L628.6 117.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="625.3" cy="117.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get: 1.00× (0.98–1.01×)</title></circle>
+<text x="809.0" y="122.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M625.6 142.0L635.7 142.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="628.8" cy="142.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set: 1.01× (1.00–1.04×)</title></circle>
+<text x="809.0" y="147.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M611.7 167.0L627.8 167.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="619.5" cy="167.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get c32: 0.97× (0.94–1.01×)</title></circle>
+<text x="809.0" y="172.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.97×</text>
+<path d="M617.3 192.0L645.3 192.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="622.8" cy="192.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get dedicated: 0.99× (0.96–1.08×)</title></circle>
+<text x="809.0" y="197.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.99×</text>
+<path d="M613.5 217.0L633.1 217.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="628.3" cy="217.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set dedicated: 1.01× (0.95–1.03×)</title></circle>
+<text x="809.0" y="222.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M628.7 242.0L629.7 242.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="629.6" cy="242.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d4: 1.01× (1.01–1.01×)</title></circle>
+<text x="809.0" y="247.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M624.7 267.0L694.3 267.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="646.2" cy="267.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d16: 1.08× (0.99–1.32×)</title></circle>
+<text x="809.0" y="272.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.08×</text>
+<path d="M601.9 292.0L628.6 292.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="609.9" cy="292.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d64: 0.93× (0.90–1.01×)</title></circle>
+<text x="809.0" y="297.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.93×</text>
+<path d="M628.2 317.0L645.2 317.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="633.3" cy="317.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set d16: 1.03× (1.01–1.08×)</title></circle>
+<text x="809.0" y="322.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.03×</text>
+<path d="M613.0 342.0L651.5 342.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="622.6" cy="342.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>incr d16: 0.98× (0.95–1.11×)</title></circle>
+<text x="809.0" y="347.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.98×</text>
+<path d="M610.2 367.0L626.7 367.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="619.4" cy="367.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get d16 dedicated: 0.97× (0.94–1.00×)</title></circle>
+<text x="809.0" y="372.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.97×</text>
+<path d="M614.1 392.0L638.6 392.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="615.0" cy="392.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set d16 dedicated: 0.95× (0.95–1.05×)</title></circle>
+<text x="809.0" y="397.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.95×</text>
+<path d="M616.5 417.0L628.8 417.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="626.9" cy="417.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get volatile: 1.00× (0.96–1.01×)</title></circle>
+<text x="809.0" y="422.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M623.4 442.0L629.1 442.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="628.7" cy="442.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set volatile: 1.01× (0.99–1.01×)</title></circle>
+<text x="809.0" y="447.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M558.6 467.0L644.6 467.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="606.9" cy="467.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get volatile d16: 0.92× (0.76–1.08×)</title></circle>
+<text x="809.0" y="472.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.92×</text>
+<path d="M616.6 492.0L682.9 492.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="632.2" cy="492.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set volatile d16: 1.02× (0.96–1.26×)</title></circle>
+<text x="809.0" y="497.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.02×</text>
+<path d="M615.6 517.0L685.4 517.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="626.6" cy="517.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>get budget lru d16: 1.00× (0.96–1.27×)</title></circle>
+<text x="809.0" y="522.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M539.5 542.0L712.5 542.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="627.6" cy="542.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set budget lru d16: 1.00× (0.70–1.42×)</title></circle>
+<text x="809.0" y="547.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M411.0 567.0L676.6 567.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="628.5" cy="567.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting lru d16: 1.01× (0.41–1.23×)</title></circle>
+<text x="809.0" y="572.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M600.5 592.0L632.1 592.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="629.9" cy="592.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting lfu d16: 1.01× (0.90–1.02×)</title></circle>
+<text x="809.0" y="597.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M618.7 617.0L633.8 617.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="627.0" cy="617.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set evicting ttl d16: 1.00× (0.97–1.03×)</title></circle>
+<text x="809.0" y="622.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.00×</text>
+<path d="M600.2 642.0L674.5 642.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="615.8" cy="642.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof no: 0.96× (0.90–1.22×)</title></circle>
+<text x="809.0" y="647.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.96×</text>
+<path d="M593.4 667.0L693.6 667.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="595.5" cy="667.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof everysec: 0.88× (0.87–1.32×)</title></circle>
+<text x="809.0" y="672.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.88×</text>
+<path d="M612.1 692.0L631.9 692.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="618.2" cy="692.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof always: 0.97× (0.94–1.02×)</title></circle>
+<text x="809.0" y="697.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.97×</text>
+<path d="M588.8 717.0L624.9 717.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="611.8" cy="717.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof no d16: 0.94× (0.86–0.99×)</title></circle>
+<text x="809.0" y="722.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.94×</text>
+<path d="M565.3 742.0L635.2 742.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="629.7" cy="742.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof always d16: 1.01× (0.78–1.04×)</title></circle>
+<text x="809.0" y="747.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.01×</text>
+<path d="M545.9 767.0L640.5 767.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="604.9" cy="767.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof no 16KiB: 0.92× (0.72–1.06×)</title></circle>
+<text x="809.0" y="772.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">0.92×</text>
+<path d="M614.6 792.0L644.6 792.0" stroke="#f47230" stroke-width="2" fill="none"/>
+<circle cx="638.2" cy="792.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>set aof everysec dedicated: 1.05× (0.95–1.08×)</title></circle>
+<text x="809.0" y="797.0" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.05×</text>
+</svg>
