@@ -542,6 +542,8 @@ impl Worker {
     }
 }
 
+const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+
 fn serve_source(
     config: ServerConfig,
     state: ServerState,
@@ -558,6 +560,7 @@ fn serve_source(
         }
     };
     let mut workers = Workers::default();
+    let mut accept_failing = false;
     let result = loop {
         workers.reap();
         if handle.draining() || database.failed() {
@@ -568,11 +571,13 @@ fn serve_source(
         };
         match connection {
             Ok(socket) => {
+                accept_failing = false;
                 if let Err(e) = workers.start(socket, &database, &handle, config) {
                     break Err(e);
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock && live => {
+                accept_failing = false;
                 handle.wait_for_activity(Duration::from_millis(5));
             }
             Err(e)
@@ -584,6 +589,16 @@ fn serve_source(
                 ) =>
             {
                 continue;
+            }
+            Err(e) if live => {
+                // Running out of file descriptors must not disconnect the
+                // clients already being served. Report each episode once and
+                // retry after a pause, or sooner when a connection closes.
+                if !accept_failing {
+                    eprintln!("Cannot accept connections, retrying: {e}");
+                    accept_failing = true;
+                }
+                handle.wait_for_activity(ACCEPT_RETRY);
             }
             Err(e) => break Err(e),
         }
@@ -617,8 +632,10 @@ fn handle_connection(
         Some(config.idle_timeout)
     };
     stream.set_read_timeout(Some(idle.map_or(poll, |timeout| timeout.min(poll))))?;
-    #[cfg(feature = "bench-nodelay")]
-    stream.set_nodelay(true)?;
+    // Replies are already grouped. With Nagle's algorithm on, the second send
+    // of a pipeline waits for the peer's delayed ACK, about 40 ms on Linux.
+    // Failure costs only latency, for example when the peer has already left.
+    let _ = stream.set_nodelay(true);
     #[cfg(feature = "lock-metrics")]
     let mut timings = metrics::WorkerTimings::new(stream.peer_addr()?.port());
     let mut decoder = IncrementalDecoder::new();
@@ -952,6 +969,83 @@ mod tests {
         expected.resize(expected.len() + Replies::FLUSH_AT / 2, b'x');
         expected.extend_from_slice(b"\r\n");
         assert_eq!(reader.join().unwrap(), expected.repeat(2));
+    }
+
+    #[test]
+    fn client_sockets_never_hold_back_small_replies() {
+        let (mut client, accepted) = connected();
+        let watched = accepted.try_clone().unwrap();
+        assert!(!watched.nodelay().unwrap());
+        let state = ServerState::new(ShutdownHandle::new(1));
+        let server = thread::spawn(move || {
+            let mut source = [Ok(accepted)].into_iter();
+            serve_source(ServerConfig::default(), state, move || source.next(), false)
+        });
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(PING).unwrap();
+        client.read_exact(&mut [0; 7]).unwrap();
+        assert!(watched.nodelay().unwrap());
+        drop(client);
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_live_listener_survives_accept_errors_and_a_finite_source_reports_them() {
+        const TOO_MANY_OPEN_FILES: i32 = if cfg!(windows) { 10024 } else { 24 };
+        let exhausted = || io::Error::from_raw_os_error(TOO_MANY_OPEN_FILES);
+        for engine in [
+            Engine::Mutex,
+            Engine::Dedicated {
+                queue_capacity: DEFAULT_CAPACITY,
+            },
+        ] {
+            let config = ServerConfig {
+                engine,
+                ..Default::default()
+            };
+            let handle = ShutdownHandle::new(2);
+            let (mut first, accepted) = connected();
+            let (mut second, waiting) = connected();
+            for client in [&first, &second] {
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+            }
+            let mut incoming = vec![
+                Ok(accepted),
+                Err(exhausted()),
+                Err(exhausted()),
+                Ok(waiting),
+            ]
+            .into_iter();
+            let state = ServerState::new(handle.clone());
+            let server = thread::spawn(move || {
+                let next = move || {
+                    Some(
+                        incoming
+                            .next()
+                            .unwrap_or_else(|| Err(ErrorKind::WouldBlock.into())),
+                    )
+                };
+                serve_source(config, state, next, true)
+            });
+            // The later connection arrives only after both failures. The
+            // earlier one must still be served.
+            for client in [&mut second, &mut first] {
+                client.write_all(PING).unwrap();
+                let mut reply = [0; 7];
+                client.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply, b"+PONG\r\n");
+            }
+            handle.shutdown();
+            let outcome = server.join().unwrap().unwrap();
+            assert_eq!((outcome.clients.admitted, outcome.worker_panics), (2, 0));
+
+            let error = serve_with_engine([Err(exhausted())].into_iter(), engine).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(TOO_MANY_OPEN_FILES));
+        }
     }
 
     #[test]

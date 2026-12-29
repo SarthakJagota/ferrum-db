@@ -5,7 +5,12 @@ edition = "2024"
 
 [features]
 lock-metrics = []
+# No effect since every client socket sets TCP_NODELAY. Kept so that the
+# historical tail-latency runner still builds.
 bench-nodelay = []
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [dependencies]
 
