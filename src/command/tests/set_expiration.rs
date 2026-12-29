@@ -233,6 +233,10 @@ fn malformed_suffixes_and_bad_numbers_leave_live_data_untouched() {
         &[b"PXAT", b"1", b"KEEPTTL"],
         &[b"PX", b"1", b"GET"],
         &[b"PX\0", b"1"],
+        // As in Redis, a later bad option wins over an earlier bad lifetime.
+        &[b"EX", b"abc", b"GET"],
+        &[b"PX", b"0", b"NX", b"XX"],
+        &[b"EXAT", b"-1", b"KEEPTTL"],
     ] {
         let mut args = vec![b"SET".as_slice(), b"k", b"bad"];
         args.extend_from_slice(suffix);

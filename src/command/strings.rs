@@ -38,7 +38,8 @@ pub(super) fn set(store: &mut Store, mut args: IntoIter<Frame>) -> Frame {
 fn set_options(mut args: IntoIter<Frame>) -> Result<(SetCondition, SetExpiry), Frame> {
     let syntax_error = || Frame::Error("ERR syntax error".into());
     let mut condition = SetCondition::Always;
-    let mut expiry = SetExpiry::Clear;
+    let mut keep = false;
+    let mut lifetime = None;
     while let Some(option) = args.next() {
         let Frame::BulkString(option) = option else {
             return Err(syntax_error());
@@ -55,11 +56,11 @@ fn set_options(mut args: IntoIter<Frame>) -> Result<(SetCondition, SetExpiry), F
             };
             continue;
         }
-        if !matches!(expiry, SetExpiry::Clear) {
+        if keep || lifetime.is_some() {
             return Err(syntax_error());
         }
         if option.eq_ignore_ascii_case(b"KEEPTTL") {
-            expiry = SetExpiry::Keep;
+            keep = true;
             continue;
         }
 
@@ -71,17 +72,28 @@ fn set_options(mut args: IntoIter<Frame>) -> Result<(SetCondition, SetExpiry), F
         let Some(Frame::BulkString(argument)) = args.next() else {
             return Err(syntax_error());
         };
-        let amount = parse_integer(&argument).map_err(storage_error)?;
-        let milliseconds = amount
-            .checked_mul(if seconds { 1000 } else { 1 })
-            .filter(|&ms| ms > 0)
-            .ok_or_else(|| time_error("set", TimeError::DeadlineOutOfRange))?;
-        expiry = if absolute {
-            SetExpiry::At(milliseconds)
-        } else {
-            SetExpiry::After(milliseconds)
-        };
+        lifetime = Some((argument, seconds, absolute));
     }
+    // Redis reports a syntax error anywhere in the options before it looks at
+    // the lifetime's value.
+    let Some((argument, seconds, absolute)) = lifetime else {
+        let expiry = if keep {
+            SetExpiry::Keep
+        } else {
+            SetExpiry::Clear
+        };
+        return Ok((condition, expiry));
+    };
+    let milliseconds = parse_integer(&argument)
+        .map_err(storage_error)?
+        .checked_mul(if seconds { 1000 } else { 1 })
+        .filter(|&ms| ms > 0)
+        .ok_or_else(|| time_error("set", TimeError::DeadlineOutOfRange))?;
+    let expiry = if absolute {
+        SetExpiry::At(milliseconds)
+    } else {
+        SetExpiry::After(milliseconds)
+    };
     Ok((condition, expiry))
 }
 
