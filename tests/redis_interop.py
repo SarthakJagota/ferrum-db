@@ -250,6 +250,56 @@ def verify_active_expiration(client, prefix):
           stats["ferrumdb_lazy_expirations"] - initial_stats["ferrumdb_lazy_expirations"], 0)
 
 
+def verify_remaining_options(engine):
+    """Documented variations and limits that the main walkthrough does not reach."""
+    with local_server(engine, "--maxmemory", "64MiB") as (port, _):
+        with redis.Redis(host="127.0.0.1", port=port, protocol=2, driver_info=None, max_connections=1,
+                         socket_timeout=10, socket_connect_timeout=5) as client:
+            client.response_callbacks.pop("PING")  # redis-py turns every PING reply into a boolean
+            check("PING message", client.execute_command("PING", b"\0\r\n\xff"), b"\0\r\n\xff")
+            check("Mixed-case command", client.execute_command("pInG"), b"PONG")
+            for command, arity in {"PING": 2, "ECHO": 0, "SET": 1, "GET": 0, "DEL": 0, "EXISTS": 0, "MSET": 1,
+                                   "MGET": 0, "INCR": 0, "DECR": 0, "INCRBY": 1, "DECRBY": 1, "APPEND": 1,
+                                   "STRLEN": 0, "DBSIZE": 1, "EXPIRE": 1, "PEXPIRE": 1, "TTL": 0, "PTTL": 0,
+                                   "PERSIST": 0, "SAVE": 1, "FERRUMDB.COMPACT": 1}.items():
+                error(client, f"wrong number of arguments for '{command.lower()}' command", command, *["x"] * arity)
+            error(client, "SAVE requires --snapshot-file", "SAVE")
+            error(client, "FERRUMDB.COMPACT requires append-only persistence", "FERRUMDB.COMPACT")
+
+            check("Empty key and value", [client.set(b"", b""), client.get(b""), client.delete(b"")], [True, b"", 1])
+            check("DEL counts a repeated key once", [client.set(b"k", b"v"), client.delete(b"k", b"k")], [True, 1])
+            check("MSET keeps the last repeated value",
+                  [client.execute_command("MSET", b"k", b"1", b"k", b"2"), client.get(b"k")], [True, b"2"])
+            for options in (("NX", "NX"), ("XX", "XX"), ("NX", "XX"), ("KEEPTTL", "KEEPTTL"), ("EX", 9, "EX", 9),
+                            ("EX", 9, "PX", 9), ("EXAT", 9, "KEEPTTL"), ("EX",), ("GET",), ("EX", "bad", "WAT")):
+                error(client, "syntax error", "SET", b"k", b"changed", *options)
+            for amount in ("", " 1", "+1", "01", "-0", "1.5", "1e3", 2**63):
+                error(client, "value is not an integer or out of range", "INCRBY", b"k", amount)
+                error(client, "value is not an integer or out of range", "DECRBY", b"k", amount)
+                error(client, "value is not an integer or out of range", "EXPIRE", b"k", amount)
+                error(client, "value is not an integer or out of range", "SET", b"k", b"changed", "PX", amount)
+            error(client, "decrement would overflow", "DECRBY", b"k", -(2**63))
+            error(client, "invalid expire time in 'expire' command", "EXPIRE", b"k", 2**63 - 1)
+            error(client, "invalid expire time in 'pexpire' command", "PEXPIRE", b"k", 2**63 - 1)
+            error(client, "unsupported expiration option", "EXPIRE", b"k", 9, "WAT")
+            check("Value after every rejected command", [client.get(b"k"), client.ttl(b"k")], [b"2", -1])
+            for name, milliseconds in ((client.expire, 1000), (client.pexpire, 1)):
+                check(f"{name.__name__.upper()} NX XX GT LT",
+                      [name(b"k", seconds * 1000 // milliseconds, **{option: True})
+                       for option, seconds in (("xx", 200), ("nx", 200), ("gt", 100), ("lt", 300))],
+                      [False, True, False, False])
+                check(f"{name.__name__.upper()} negative duration removes", [name(b"k", -1), client.get(b"k")], [True, None])
+                client.set(b"k", b"2")
+
+            largest = os.urandom(16 * 1024 * 1024)
+            check("SET 16 MiB", client.set(b"big", largest), True)
+            check("GET 16 MiB matches", client.get(b"big") == largest, True)
+            error(client, "string exceeds configured limit", "APPEND", b"big", b"x")
+            error(client, "response exceeds configured limit", "MGET", b"big", b"big")
+            check("STRLEN after rejected APPEND", client.strlen(b"big"), len(largest))
+            check("Connection still usable", client.ping(), b"PONG")
+
+
 def verify_idle(port):
     options = dict(host="127.0.0.1", port=port, protocol=2, driver_info=None,
                    max_connections=1, socket_timeout=5, socket_connect_timeout=5)
@@ -367,6 +417,7 @@ if __name__ == "__main__":
             verify(tcp_port, package_version)
         with local_server(selected, "--idle-timeout", "1", "--max-clients", "2") as (tcp_port, _):
             verify_idle(tcp_port)
+        verify_remaining_options(selected)
         verify_persistence(selected)
         verify_memory_budget(selected)
         verify_eviction(selected)
