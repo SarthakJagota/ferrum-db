@@ -182,7 +182,7 @@ For completed counts x and n workers, Jain's index is (Σx)² / (n × Σx²). On
 
 ### Optional tracing and correlation
 
-`lock-metrics` enables the [per-connection instrumentation](../src/server/metrics.rs). The runner additionally sets `FERRUMDB_TAIL_US` to 100. The default build includes neither timestamps nor event storage. The separate `bench-nodelay` build sets the server socket's TCP_NODELAY flag. The benchmark client always enables that flag. Each control changes only one server feature at a time.
+`lock-metrics` enables the [per-connection instrumentation](../src/server/metrics.rs). The runner additionally sets `FERRUMDB_TAIL_US` to 100. The default build includes neither timestamps nor event storage. The separate `bench-nodelay` build set the server socket's TCP_NODELAY flag. Since Phase 10B every build sets it, and that feature has no effect. These depth-one runs could not show the option's value, because it matters only when a pipeline needs more than one send. [Pipelined measurement](reliability.md#small-replies-waited-for-an-ack) The benchmark client always enables that flag. Each control changes only one server feature at a time.
 
 The timer starts immediately before requesting the existing mutex and samples again immediately after the guard is obtained and just before release. After unlock the worker updates local statistics. Wait includes any preemption before or during acquisition. Hold includes command execution, owned reply construction and counters, including possible scheduling pauses. It excludes unlock cost, RESP2 encoding and socket I/O. Connection accounting and protocol errors never enter the command timing. INFO and poison rejection retain their original semantics.
 

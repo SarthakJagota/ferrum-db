@@ -249,7 +249,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Concurrent TCP connections with one standard-library thread per client and atomic commands
 - [ ] Explore asynchronous socket I/O with Tokio
 - [x] Independent RESP2 checks with redis-py and server statistics through INFO
-- [ ] Verify the supported subset with redis-cli
+- [x] Byte-for-byte comparison with real Redis servers, and a redis-cli check
 - [x] Standalone in-memory storage with binary keys and string values
 - [x] Conditional writes, ordered batches, checked counters, append and byte length
 - [x] Per-store memory and mutation statistics with constant-time snapshots
@@ -271,7 +271,8 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [x] Snapshot creation, explicit restoration and synchronous AOF compaction
 - [x] Measured final optimization with [matched before-and-after results](docs/performance.md)
 - [ ] Primary-replica replication
-- [ ] Reproducible performance benchmarks against Redis
+- [x] [Matched performance comparison with Redis](docs/reliability.md#comparison-with-redis)
+- [x] [Final reliability checks and audit](docs/reliability.md)
 - [ ] CI/CD and Docker deployment
 
 ## Use the storage library
@@ -576,6 +577,16 @@ On Linux or macOS use `target/interop-env/bin/python` for the last three command
 
 The verified configuration uses `protocol=2`, `db=0`, `driver_info=None`, one connection per pool and `pipeline(transaction=False)`. The [concurrent check](tests/redis_concurrency.py) starts a separate private server and uses ten independent pools plus a coordinator. It verifies cross-client reads, atomic increments, conditional writes, pipeline error isolation and cleanup. Default driver metadata caused two optional CLIENT SETINFO errors on connection. The client ignored them and continued. See the [compatibility matrix](docs/compatibility.md) for tested syntax and known gaps.
 
+### Comparison with Redis and reliability checks
+
+The [differential test](tests/redis_differential.py) compares every reply with a real `redis-server` that you supply. The [reliability checks](tests/reliability.py) need only Python and a release build. Both start private servers and stop them. See the [compatibility and reliability report](docs/reliability.md) for results, defects found and limits.
+
+```sh
+cargo build --release
+python -B tests/reliability.py
+python3 -B tests/redis_differential.py --redis-server /path/to/redis-server
+```
+
 ## Development checks
 
 Install `rustfmt` and Clippy with `rustup component add rustfmt clippy` if your toolchain is missing them.
@@ -658,6 +669,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to localhost only and has no authentication. Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to 127.0.0.1 only. **It has no authentication, access control or TLS**, so never expose it to a network. [Security and exposure](docs/reliability.md#security-and-exposure) Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
 The noeviction policy can reclaim due records during admission. Its logical budget leaves runtime buffers, allocator overhead and OS memory outside the limit. Strict AOF recovery is the default. Journals grow until compacted, and an `everysec` sync can take longer than its scheduled interval. [Memory limitations](docs/memory-management.md) · [Persistence limits](docs/persistence.md#synchronization-and-acknowledgement)

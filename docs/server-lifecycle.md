@@ -80,9 +80,15 @@ A worker measures waiting for inbound bytes with a monotonic `Instant`. A positi
 
 For writes the worker switches its socket to nonblocking mode after encoding. Replies to pipelined commands that arrived in one read share a send. One monotonic time budget covers the complete buffer, from its first send attempt through the final bytes accepted by the OS. The worker advances by actual bytes written, tries at most 64 KiB per syscall, retries interruptions, and briefly parks on WouldBlock. A partial write never resets the budget. A timeout or terminal error ends the connection. Kernel acceptance does not prove that the peer consumed the response. A per-call timeout alone could let repeated small advances extend the full response indefinitely.
 
+Every client socket sets `TCP_NODELAY`. A pipeline can need more than one send, and with Nagle's algorithm on, the second send waited for the client's delayed ACK, about 40 ms on Linux. [Measured effect](reliability.md#small-replies-waited-for-an-ack)
+
 Commands that already ran keep their replies when a protocol error, a shutdown or an engine failure ends the pipeline early. The worker sends those replies before it closes the connection. After a failed send it discards the buffer and never resends, because some bytes may already have left.
 
 The socket worker owns the response and holds no database guard during delivery. A mutation survives a failed reply for the remaining lifetime of this server. There is no retry or rollback after ambiguous delivery.
+
+## Errors while accepting
+
+An error from `accept`, such as running out of file descriptors, leaves the server running. It reports the first error of each episode on standard error, keeps serving the connected clients, and tries again after 50 ms or as soon as a connection closes. Waiting peers stay in the operating system's backlog. Callers that supply their own finite source of streams still receive the error.
 
 ## Shutdown policy
 
@@ -102,7 +108,7 @@ stateDiagram-v2
 5. The listener joins all workers. Mutex workers release their guards normally. The dedicated owner continues consuming the bounded channel through this step. It uses nonblocking reply delivery, so abandoned workers cannot block it. Only after worker senders are gone does the listener request owner shutdown and join it. A poisoned mutex or failed owner returns an error. There is no replacement database.
 6. The handle reaches Stopped. A successful `run()` returns final client statistics, workers joined, worker panics, grace expiry and forced socket count. A worker panic is reported and the CLI returns failure. A grace expiry reports `grace-expired` even when all joins eventually succeed. Fatal engine or listener errors return `io::Error`.
 
-**Grace bounds the wait before socket interruption.** It cannot guarantee that a CPU-bound command, thread cleanup or join finishes by that time. Rust cannot safely force-kill arbitrary running threads. A slow accepted command can extend process lifetime. Shutdown provides no durability or restart recovery.
+**Grace bounds the wait before socket interruption.** It cannot guarantee that a CPU-bound command, thread cleanup or join finishes by that time. Rust cannot safely force-kill arbitrary running threads. A slow accepted command can extend process lifetime. Without persistence, shutdown discards the data. With a journal, it ends with a final file sync. [Durability](persistence.md)
 
 ## Embedding and verification
 
@@ -135,4 +141,4 @@ python -B examples/connection_management.py --stress
 
 The demonstration uses three slots, one second of idle time and private ephemeral ports. It verifies rejection, replacement, INFO, idle EOF, interactive shutdown, process exit and port reuse. Stress mode holds 32 simultaneous attempts per wave for eight waves against 16 slots, checks every admitted client, then verifies the server with a final PING. Both modes run both engines. The optional redis-py scripts also cover both engines.
 
-A limit on sockets is only one resource bound. Per-client thread stacks, large decoded frames and output buffers, the kernel backlog and the in-memory dataset can still exhaust resources. A dedicated queue limit counts messages rather than bytes. There is no authentication or persistent storage. Keep this educational server on loopback.
+A limit on sockets is only one resource bound. Per-client thread stacks, large decoded frames and output buffers, the kernel backlog and the in-memory dataset can still exhaust resources. A dedicated queue limit counts messages rather than bytes. There is no authentication and no TLS. Keep this educational server on loopback. [Security and exposure](reliability.md#security-and-exposure)

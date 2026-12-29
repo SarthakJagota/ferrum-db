@@ -2,11 +2,17 @@
 
 ## Resume here
 
-- **Complete:** Phases 1 through 9 and Phase 10A, the final performance optimization.
+- **Complete:** Phases 1 through 10. Phase 10B was the final compatibility and reliability validation.
 - **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets and four eviction policies. No external runtime dependencies.
-- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown. In ten alternating Phase 10A runs it failed once on the Phase 9 code and twice on the new code.
+- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown. In ten alternating Phase 10A runs it failed once on the Phase 9 code and twice on the new code. It passed in all three final Phase 10B suites, which does not show that it is fixed.
 - **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can also exceed its 5-second limit. It failed 7 of 9 such runs on the Phase 9 code and takes about 10 ms alone.
-- **Next steps from the roadmap:** more data structures, replication, checks with redis-cli and a real Redis server, CI and Docker.
+- **Next steps from the roadmap:** more data structures, replication, CI and Docker. Authentication and TLS would be needed before any use beyond loopback.
+
+## Phase 10B and Phase 10 completion
+
+FerrumDB was compared reply by reply with Redis 8.12.2 and 7.4.12 on both engines. Only the documented differences remain. Eleven reliability checks passed on both engines, on Windows and Linux. Four defects were fixed: running out of file descriptors stopped the server, pipelines stalled for 44 ms on Linux without `TCP_NODELAY`, new journals and tail backups lacked a directory sync, and SET reported the wrong one of two errors. Unsafe Rust is now forbidden by a lint. [Report, audit, Redis comparison and limits](reliability.md) · [Compatibility matrix](compatibility.md)
+
+The project has **423 default Rust tests**, **427 all-feature Rust tests** and **45 Python tests**, plus seven ignored measurements. The debug, release and all-feature suites passed completely on Windows, and the debug suite passed on Linux. The redis-py 8.2.1 checks passed on both engines.
 
 ## Phase 10A
 
