@@ -137,6 +137,8 @@ impl Aof<File> {
         let original_size = metadata.len();
         if created {
             file.write_all(codec::HEADER)?;
+            // Syncing the file alone does not persist its name on Unix.
+            files::sync_parent(&journal.path)?;
             let mut aof = Self::new(file, config.policy);
             aof.journal = Some(journal);
             aof.stats.size = codec::HEADER.len() as u64;
@@ -340,7 +342,9 @@ fn backup_journal(file: &mut File, source: &Path, size: u64) -> io::Result<()> {
             if io::copy(&mut file.take(size), &mut backup)? != size {
                 return Err(codec::invalid("AOF changed length while backing up"));
             }
-            backup.sync_all()
+            backup.sync_all()?;
+            // The backup must outlive a power loss before the tail is removed.
+            files::sync_parent(source)
         })();
         drop(backup);
         if result.is_err() {
