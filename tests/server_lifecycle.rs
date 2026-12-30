@@ -143,8 +143,14 @@ impl Client {
     }
 }
 
+/// The idle deadline test compares real elapsed time with a 700 ms limit. With
+/// a dozen of these servers in one process, thread starts and exits were seen to
+/// stall for over a second on Windows, so it runs without the others.
+static RUNNING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[test]
 fn default_limits_and_invalid_library_configurations() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     let c = ServerConfig::default();
     assert_eq!(c.address.to_string(), "127.0.0.1:6380");
     assert_eq!(c.engine, Engine::Mutex);
@@ -176,6 +182,7 @@ fn default_limits_and_invalid_library_configurations() {
 
 #[test]
 fn capacity_rejection_and_permit_recovery() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         for limit in [1, 3] {
             let s = Running::new(engine, limit, |_| {});
@@ -209,6 +216,7 @@ fn capacity_rejection_and_permit_recovery() {
 
 #[test]
 fn clients_info_snapshot_and_section_order() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 2, |_| {});
         let mut client = s.connect();
@@ -253,6 +261,7 @@ fn clients_info_snapshot_and_section_order() {
 
 #[test]
 fn malformed_truncated_and_abandoned_peers_return_permits() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 1, |_| {});
         let mut bad = s.connect();
@@ -282,6 +291,7 @@ fn malformed_truncated_and_abandoned_peers_return_permits() {
 
 #[test]
 fn idle_deadline_renews_on_partial_input_and_reclaims_capacity() {
+    let _guard = RUNNING.write().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 2, |c| c.idle_timeout = Duration::from_millis(700));
         let mut active = s.connect();
@@ -329,6 +339,7 @@ fn idle_deadline_renews_on_partial_input_and_reclaims_capacity() {
 
 #[test]
 fn disabled_idle_survives_polling_and_incomplete_input_drains() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 2, |_| {});
         let mut idle = s.connect();
@@ -363,6 +374,7 @@ fn disabled_idle_survives_polling_and_incomplete_input_drains() {
 
 #[test]
 fn no_client_shutdown_is_idempotent_and_releases_port() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let mut port = 0;
         for _ in 0..5 {
@@ -401,6 +413,7 @@ fn large_reply(client: &mut Client) {
 
 #[test]
 fn slow_reader_write_deadline_releases_permit() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 1, |c| c.write_timeout = Duration::from_millis(250));
         let mut slow = s.connect();
@@ -418,6 +431,7 @@ fn slow_reader_write_deadline_releases_permit() {
 
 #[test]
 fn shutdown_drains_current_response_but_stops_buffered_pipeline() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 2, |_| {});
         let mut c = s.connect();
@@ -439,6 +453,7 @@ fn shutdown_drains_current_response_but_stops_buffered_pipeline() {
 
 #[test]
 fn shutdown_forces_slow_reader_and_stops_admission() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let s = Running::new(engine, 3, |c| c.shutdown_grace = Duration::from_millis(200));
         let mut a = s.connect();
@@ -460,6 +475,7 @@ fn shutdown_forces_slow_reader_and_stops_admission() {
 
 #[test]
 fn active_expiry_progresses_under_tcp_traffic_with_both_engines() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     use std::sync::{
         Barrier,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -555,6 +571,7 @@ fn active_expiry_progresses_under_tcp_traffic_with_both_engines() {
 
 #[test]
 fn disabled_active_expiry_preserves_lazy_reclamation_over_tcp() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let server = Running::new(engine, 2, |c| c.expiry_interval = Duration::ZERO);
         let mut client = server.connect();
@@ -583,6 +600,7 @@ fn disabled_active_expiry_preserves_lazy_reclamation_over_tcp() {
 
 #[test]
 fn shutdown_joins_both_engines_with_a_due_maintenance_backlog() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     for engine in ENGINES {
         let server = Running::new(engine, 4, |c| {
             c.expiry_interval = Duration::from_millis(25);
@@ -612,6 +630,7 @@ fn shutdown_joins_both_engines_with_a_due_maintenance_backlog() {
 
 #[test]
 fn expiration_coexists_with_atomic_tcp_reads_writes_and_recreation() {
+    let _guard = RUNNING.read().unwrap_or_else(|e| e.into_inner());
     use std::sync::{
         Barrier,
         atomic::{AtomicBool, Ordering::Relaxed},
