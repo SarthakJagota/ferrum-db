@@ -91,7 +91,7 @@ class Reliability(unittest.TestCase):
     def test_checks_cover_the_release_list(self):
         self.assertEqual(set(reliability.CHECKS), {
             "increments", "conditional", "large", "malformed", "churn", "expiration", "eviction", "recovery",
-            "corruption", "shutdown", "mixed"})
+            "corruption", "shutdown", "signals", "mixed"})
 
 
 if __name__ == "__main__":

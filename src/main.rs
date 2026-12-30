@@ -3,12 +3,17 @@ use ferrumdb::server::{self, Engine, Server, ServerConfig, ShutdownHandle};
 use ferrumdb::storage::EvictionPolicy;
 use std::collections::HashSet;
 use std::env;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 const HELP: &str = "Usage: ferrumdb [OPTIONS]
-  --port PORT             Loopback port 0..=65535 (default 6380, 0 selects a free port)
+  --bind ADDRESS          Numeric IP address to listen on (default 127.0.0.1)
+                          There is no authentication or TLS. Keep the default
+                          unless something else restricts who can connect.
+  --port PORT             Port 0..=65535 (default 6380, 0 selects a free port)
   --engine ENGINE         mutex (default) or dedicated
   --queue-capacity COUNT  Dedicated inbox size 1..=65536 (default 1024)
   --max-clients COUNT     Positive connection limit (default 128)
@@ -26,6 +31,7 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
   --snapshot-file PATH    Enable SAVE to this filesystem path
   --restore-snapshot PATH Restore a snapshot explicitly before serving
   --interactive           Read shutdown or quit from local stdin
+  --health-check IP:PORT  Send PING to a running server, exit 0 if it answers PONG
   --version               Print the version and exit
   --help                  Print this help and exit";
 
@@ -33,6 +39,7 @@ const HELP: &str = "Usage: ferrumdb [OPTIONS]
 enum Action {
     Version,
     Help,
+    HealthCheck(SocketAddr),
     Serve(Box<ServerConfig>, bool, PersistenceConfig),
 }
 
@@ -63,6 +70,16 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                     Action::Help
                 });
             }
+            "--health-check" => {
+                let address = args
+                    .next()
+                    .and_then(|s| s.into_string().ok()?.parse().ok())
+                    .ok_or("--health-check requires a numeric IP:PORT")?;
+                if seen.len() != 1 || args.next().is_some() {
+                    return Err("--health-check must be used alone".into());
+                }
+                return Ok(Action::HealthCheck(address));
+            }
             "--interactive" => {
                 interactive = true;
                 continue;
@@ -80,7 +97,8 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                 }
                 continue;
             }
-            "--port"
+            "--bind"
+            | "--port"
             | "--engine"
             | "--queue-capacity"
             | "--max-clients"
@@ -129,6 +147,11 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Action, S
                     _ => return Err("--aof-recovery requires strict or truncate-tail".into()),
                 })
             }
+            "--bind" => config.address.set_ip(
+                value
+                    .parse::<IpAddr>()
+                    .map_err(|_| "--bind requires a numeric IP address")?,
+            ),
             "--port" => config
                 .address
                 .set_port(value.parse().map_err(|_| "port must be 0..=65535")?),
@@ -227,9 +250,64 @@ fn terminal(handle: ShutdownHandle) {
     handle.shutdown();
 }
 
+/// Drain on SIGINT, SIGTERM, SIGHUP or Windows Ctrl+C. The callback runs on an
+/// ordinary thread, so it may take locks. Repeated signals change nothing.
+fn stop_on_signals() -> io::Result<Arc<OnceLock<ShutdownHandle>>> {
+    let target = Arc::new(OnceLock::<ShutdownHandle>::new());
+    let handle = Arc::clone(&target);
+    ctrlc::set_handler(move || match handle.get() {
+        Some(server) => {
+            server.shutdown();
+        }
+        None => {
+            // Still recovering files. No client has been served, and recovery
+            // already tolerates being killed at any point.
+            eprintln!("Stopped before the server was ready.");
+            std::process::exit(1);
+        }
+    })
+    .map_err(|error| io::Error::other(format!("cannot install signal handler: {error}")))?;
+    Ok(target)
+}
+
+fn health_check(address: SocketAddr) -> io::Result<()> {
+    const LIMIT: Duration = Duration::from_secs(2);
+    let began = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&address, LIMIT)?;
+    stream.set_write_timeout(Some(LIMIT))?;
+    stream.write_all(b"*1\r\n$4\r\nPING\r\n")?;
+    let mut reply = [0; 7];
+    let mut filled = 0;
+    while filled < reply.len() {
+        // Bound the whole reply rather than each read.
+        let left = LIMIT.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut reply[filled..])? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            count => filled += count,
+        }
+    }
+    if &reply != b"+PONG\r\n" {
+        return Err(io::Error::other("unexpected reply to PING"));
+    }
+    Ok(())
+}
+
 fn run(config: ServerConfig, interactive: bool, persistence: PersistenceConfig) -> io::Result<()> {
+    let signals = stop_on_signals()?;
     let server = Server::bind_with_persistence(config, persistence)?;
-    println!("Listening on {}", server.local_addr()?);
+    let _ = signals.set(server.shutdown_handle());
+    let address = server.local_addr()?;
+    println!("Listening on {address}");
+    if !address.ip().is_loopback() {
+        eprintln!(
+            "WARNING: {address} accepts connections from other machines. FerrumDB has no \
+             authentication or TLS. Never expose it to an untrusted network."
+        );
+    }
     if interactive {
         let handle = server.shutdown_handle();
         // Never join a blocked terminal read on a fatal server error.
@@ -280,6 +358,15 @@ fn main() -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
+    if let Action::HealthCheck(address) = action {
+        return match health_check(address) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Unhealthy: {address}: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     println!("FerrumDB v{}", env!("CARGO_PKG_VERSION"));
     if let Action::Serve(config, interactive, persistence) = action
         && let Err(error) = run(*config, interactive, persistence)
@@ -301,6 +388,36 @@ mod tests {
         match action(s)? {
             Action::Serve(config, _, _) => Ok(Some((config.address.port(), config.engine))),
             _ => Ok(None),
+        }
+    }
+
+    #[test]
+    fn bind_address_is_explicit_numeric_and_defaults_to_loopback() {
+        let address = |s: &str| match action(s) {
+            Ok(Action::Serve(config, _, _)) => config.address.to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(address(""), "127.0.0.1:6380");
+        assert_eq!(address("--port 7000"), "127.0.0.1:7000");
+        assert_eq!(address("--bind 0.0.0.0"), "0.0.0.0:6380");
+        assert_eq!(address("--port 7000 --bind ::1"), "[::1]:7000");
+        for bad in ["localhost", "0.0.0.0:6380", "1.2.3", "*"] {
+            assert!(action(&format!("--bind {bad}")).is_err());
+        }
+        assert!(action("--bind").is_err());
+        assert!(action("--bind 127.0.0.1 --bind 0.0.0.0").is_err());
+        assert_eq!(
+            action("--health-check 127.0.0.1:6380"),
+            Ok(Action::HealthCheck(([127, 0, 0, 1], 6380).into()))
+        );
+        for bad in [
+            "--health-check",
+            "--health-check 6380",
+            "--health-check localhost:6380",
+            "--health-check 127.0.0.1:6380 --port 1",
+            "--port 1 --health-check 127.0.0.1:6380",
+        ] {
+            assert!(action(bad).is_err(), "{bad}");
         }
     }
 

@@ -2,6 +2,11 @@
 name = "ferrumdb"
 version = "0.1.0"
 edition = "2024"
+# File locking in the standard library needs 1.89.
+rust-version = "1.89"
+description = "A Redis-compatible in-memory key-value database built from scratch"
+repository = "https://github.com/SarthakJagota/ferrum-db"
+publish = false
 
 [features]
 lock-metrics = []
@@ -13,6 +18,9 @@ bench-nodelay = []
 unsafe_code = "forbid"
 
 [dependencies]
+# Used only by the executable, for SIGINT, SIGTERM, SIGHUP and Windows Ctrl+C.
+# The standard library has no signal API and this crate forbids unsafe code.
+ctrlc = { version = "=3.5.4", features = ["termination"] }
 
 [dev-dependencies]
 criterion = { version = "=0.7.0", default-features = false, features = ["cargo_bench_support", "html_reports", "plotters"] }

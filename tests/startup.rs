@@ -66,3 +66,68 @@ fn help_errors_and_interactive_quit_exit_without_a_network_request() {
         assert!(String::from_utf8(bytes).unwrap().contains(expected));
     }
 }
+
+#[test]
+fn health_check_and_bind_address() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    let health = |address: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ferrumdb"))
+            .args(["--health-check", address])
+            .output()
+            .unwrap()
+    };
+
+    for bind in ["127.0.0.1", "127.0.0.2"] {
+        // Other loopback addresses need an interface alias on macOS.
+        if cfg!(target_os = "macos") && bind != "127.0.0.1" {
+            continue;
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ferrumdb"))
+            .args(["--bind", bind, "--port", "0", "--interactive"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        lines.next().unwrap().unwrap();
+        let banner = lines.next().unwrap().unwrap();
+        let address = banner.strip_prefix("Listening on ").unwrap();
+        assert!(address.starts_with(&format!("{bind}:")), "{address}");
+        let output = health(address);
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        child.stdin.take().unwrap().write_all(b"quit\n").unwrap();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .unwrap()
+                .starts_with("Shutdown graceful")
+        );
+        assert!(child.wait().unwrap().success());
+        let mut stderr = String::new();
+        child.stderr.unwrap().read_to_string(&mut stderr).unwrap();
+        // The lock-metrics feature prints a report here, so look for the warning only.
+        assert!(!stderr.contains("WARNING"), "{stderr}");
+        // Nothing listens there any more.
+        assert_eq!(health(address).status.code(), Some(1));
+    }
+
+    // A peer that answers something else, or never answers, is unhealthy.
+    let peer = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = peer.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut wrong, _) = peer.accept().unwrap();
+        wrong.write_all(b"-ERR no\r\n").unwrap();
+        let _ = wrong.read(&mut [0; 64]);
+        let (silent, _) = peer.accept().unwrap();
+        silent
+    });
+    assert_eq!(health(&address).status.code(), Some(1));
+    let began = Instant::now();
+    assert_eq!(health(&address).status.code(), Some(1));
+    assert!(began.elapsed() < Duration::from_secs(10));
+    drop(server.join().unwrap());
+}

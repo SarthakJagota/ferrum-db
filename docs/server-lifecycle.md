@@ -8,7 +8,8 @@ The executable uses [ServerConfig](../src/server.rs). Public CLI timeouts are wh
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--port` | 6380 | Loopback only in the CLI. Zero selects a free port |
+| `--bind` | 127.0.0.1 | Numeric IP address. Any other than loopback prints a warning |
+| `--port` | 6380 | Zero selects a free port |
 | `--engine` | mutex | mutex or dedicated |
 | `--queue-capacity` | 1024 | Dedicated inbox only, 1–65,536 messages |
 | `--max-clients` | 128 | Positive maximum concurrently admitted physical sockets |
@@ -25,7 +26,15 @@ cargo run --release -- --max-clients 64 --idle-timeout 30 --interactive
 cargo run --release -- --engine dedicated --queue-capacity 128 --max-clients 64 --port 0 --interactive
 ```
 
-In interactive mode, type `shutdown` or `quit` followed by Enter in the **server terminal**. EOF or an input error also requests shutdown in this mode. A terminal reader cannot keep the process alive after a server failure because the main thread never waits on a blocked input join. Normal mode never reads stdin. There is no remote SHUTDOWN command. Ctrl+C or killing the process can bypass all Rust cleanup.
+In interactive mode, type `shutdown` or `quit` followed by Enter in the **server terminal**. EOF or an input error also requests shutdown in this mode. A terminal reader cannot keep the process alive after a server failure because the main thread never waits on a blocked input join. Normal mode never reads stdin. There is no remote SHUTDOWN command.
+
+## Signals
+
+SIGTERM, SIGINT and SIGHUP on Unix, and Ctrl+C and Ctrl+Break on Windows, start the same drain as a typed `shutdown`. The exit code is 0 after a graceful stop. A repeated signal changes nothing, so a second Ctrl+C does not stop the server sooner. A signal that arrives while the server is still recovering its files ends the process with exit code 1. No client has been served at that point, and [recovery tolerates being interrupted](persistence.md). The automatic Windows check uses Ctrl+Break, the only one of the two that can be sent to a single process. Closing the console window gives no such guarantee: Windows may end the process before the drain finishes. SIGKILL, and `Stop-Process` or Task Manager on Windows, still end the process at once.
+
+`nohup` does not protect the server from a closing terminal, because the server handles SIGHUP itself. Use a service manager, `setsid` or a container.
+
+The standard library has no signal API, and this project forbids unsafe code, so the executable uses the small [`ctrlc`](https://crates.io/crates/ctrlc) crate. It is the only direct runtime dependency. It runs the callback on an ordinary thread, where taking a lock is safe. The library never installs a handler, so programs that embed the server keep control of their own signals.
 
 ## Admission and worker ownership
 

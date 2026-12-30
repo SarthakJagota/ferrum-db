@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -42,12 +43,12 @@ def require(condition, message):
 
 
 class Server:
-    def __init__(self, engine, directory, *options):
+    def __init__(self, engine, directory, *options, env=None):
         self.log = (Path(directory) / "server.log").open("ab")
         self.process = subprocess.Popen(
             [str(binary()), "--port", "0", "--engine", engine, "--interactive", *map(str, options)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, cwd=directory,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            env={**os.environ, **(env or {})}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         lines = [self.process.stdout.readline() for _ in range(2)]
         found = re.fullmatch(r"Listening on 127\.0\.0\.1:(\d+)\n", lines[1])
         if not found:
@@ -87,9 +88,9 @@ class Server:
 
 
 @contextmanager
-def server(engine, *options, directory=None):
+def server(engine, *options, directory=None, env=None):
     with tempfile.TemporaryDirectory(prefix="ferrumdb-reliability-") as own:
-        running = Server(engine, directory or own, *options)
+        running = Server(engine, directory or own, *options, env=env)
         try:
             yield running
         finally:
@@ -309,7 +310,9 @@ def conditional(engine, _):
 def large(engine, _):
     size = 16 * MIB
     values = [random.Random(SEED + i).randbytes(size) for i in range(3)]
-    with server(engine, "--max-clients", 8) as running:
+    # By default glibc keeps up to about 150 MiB of freed blocks here, which would
+    # hide a leak. With a fixed threshold it returns large blocks at once.
+    with server(engine, "--max-clients", 8, env={"MALLOC_MMAP_THRESHOLD_": str(MIB)}) as running:
         def work(i):
             client = running.client()
             require(client.command("SET", f"big{i}", values[i]) == b"+OK\r\n", "large SET failed")
@@ -328,7 +331,7 @@ def large(engine, _):
         client = running.client()
         require(client.command("DEL", "big0", "big1", "big2") == b":3\r\n", "cleanup")
         client.close()
-        resident = settled(lambda: resources(running.process.pid)[0], lambda mib: mib < 64, "memory not returned")
+        resident = settled(lambda: resources(running.process.pid)[0], lambda mib: mib < 32, "memory not returned")
     return f"three concurrent 16 MiB values intact, limits enforced, {resident:.1f} MiB resident after DEL"
 
 
@@ -632,8 +635,43 @@ def shutdown(engine, _):
     return f"stopped in {elapsed * 1000:.0f} ms under load, all {sum(acked):,} acknowledged writes recovered"
 
 
+def signals(engine, _):
+    """The operating system's stop requests drain the server like a typed shutdown."""
+    windows = os.name == "nt"
+    # Windows can deliver only Ctrl+Break to one process group. Ctrl+C takes the same path.
+    names = ["CTRL_BREAK_EVENT"] if windows else ["SIGTERM", "SIGINT", "SIGHUP"]
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {}
+    for name in names:
+        with tempfile.TemporaryDirectory(prefix="ferrumdb-reliability-") as directory:
+            flags = ["--port", "0", "--engine", engine, "--appendonly", "yes", "--aof-file", "signal.aof",
+                     "--appendfsync", "no"]
+            process = subprocess.Popen([str(binary()), *flags], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       text=True, cwd=directory, **group)
+            try:
+                process.stdout.readline()
+                client = Client(int(process.stdout.readline().rsplit(":", 1)[1]))
+                require(client.command("SET", "kept", name) == b"+OK\r\n", "SET")
+                process.send_signal(getattr(signal, name))  # the client is still connected
+                status = process.wait(timeout=20)
+                report = process.stdout.read()
+                client.close()
+            finally:
+                process.kill()
+                process.wait(timeout=10)
+                process.stdout.close()
+            require(status == 0 and report.startswith("Shutdown graceful"), f"{name}: exit {status}: {report}")
+            running = Server(engine, directory, "--appendonly", "yes", "--aof-file", "signal.aof")
+            try:
+                client = running.client()
+                require(bulk(client.command("GET", "kept")) == name.encode(), f"{name}: write lost")
+                client.close()
+            finally:
+                running.close()
+    return "graceful exit 0 and data kept after " + ", ".join(names)
+
+
 CHECKS = {check.__name__: check for check in (increments, conditional, large, malformed, churn, expiration,
-                                              eviction, recovery, corruption, shutdown, mixed)}
+                                              eviction, recovery, corruption, shutdown, signals, mixed)}
 
 
 def main():
