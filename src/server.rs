@@ -637,7 +637,7 @@ fn handle_connection(
     // Failure costs only latency, for example when the peer has already left.
     let _ = stream.set_nodelay(true);
     #[cfg(feature = "lock-metrics")]
-    let mut timings = metrics::WorkerTimings::new(stream.peer_addr()?.port());
+    let mut timings = metrics::WorkerTimings::new(stream.peer_addr().map_or(0, |a| a.port()));
     let mut decoder = IncrementalDecoder::new();
     let mut input = [0; 4096];
     let mut replies = Replies::new(stream, config.write_timeout);
