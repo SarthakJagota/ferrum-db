@@ -1,0 +1,8 @@
+# Allow list: nothing else on this machine can reach the build.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!benches/**/*.rs
+!examples/network_benchmark
+!examples/**/*.rs

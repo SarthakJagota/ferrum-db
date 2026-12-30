@@ -1,0 +1,38 @@
+# Development examples. Start one by name:
+#
+#   docker compose up --build memory        # 127.0.0.1:6380, data is lost on stop
+#   docker compose up --build persistent    # 127.0.0.1:6381, journal in a volume
+#   docker compose up --build cache         # 127.0.0.1:6382, 64 MiB LRU cache
+#
+# FerrumDB has no authentication or TLS. Keep the 127.0.0.1 in every "ports"
+# line: without it Docker publishes the port on all of the host's interfaces.
+x-ferrumdb: &ferrumdb
+  build: .
+  image: ferrumdb:dev
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  memory:
+    <<: *ferrumdb
+    profiles: [memory]
+    ports: ["127.0.0.1:6380:6380"]
+
+  persistent:
+    <<: *ferrumdb
+    profiles: [persistent]
+    ports: ["127.0.0.1:6381:6380"]
+    volumes: ["ferrumdb-data:/data"]
+    command: [--appendonly, "yes", --aof-file, ferrumdb.aof, --appendfsync, everysec]
+
+  cache:
+    <<: *ferrumdb
+    profiles: [cache]
+    ports: ["127.0.0.1:6382:6380"]
+    # --maxmemory counts keys and values only. mem_limit leaves room for the rest.
+    command: [--maxmemory, 64MiB, --maxmemory-policy, allkeys-lru]
+    mem_limit: 512m
+
+volumes:
+  ferrumdb-data:
