@@ -1,0 +1,2 @@
+# Same bytes on every platform. Test fixtures and shell-free containers rely on LF.
+* text=auto eol=lf
