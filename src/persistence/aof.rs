@@ -1,5 +1,6 @@
 use super::codec::{self, Batch};
-use super::{OperationStats, files, image_time};
+use super::files::{self, LockedFile};
+use super::{OperationStats, image_time};
 use crate::storage::Store;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -72,7 +73,7 @@ pub(crate) trait JournalFile: Write {
     fn sync(&self) -> io::Result<()>;
 }
 
-impl JournalFile for File {
+impl JournalFile for LockedFile {
     fn sync(&self) -> io::Result<()> {
         self.sync_all()
     }
@@ -80,10 +81,10 @@ impl JournalFile for File {
 
 struct JournalPath {
     path: PathBuf,
-    _lock: File,
+    _lock: LockedFile,
 }
 
-pub(crate) struct Aof<F = File> {
+pub(crate) struct Aof<F = LockedFile> {
     file: F,
     journal: Option<JournalPath>,
     stats: PersistenceStats,
@@ -92,10 +93,10 @@ pub(crate) struct Aof<F = File> {
     fail_sync: bool,
 }
 
-impl Aof<File> {
+impl Aof<LockedFile> {
     #[cfg(test)]
     pub(crate) fn read_only_for_test(file: File) -> Self {
-        Self::new(file, FsyncPolicy::Always)
+        Self::new(files::lock_file(file).unwrap(), FsyncPolicy::Always)
     }
 
     #[cfg(test)]
@@ -117,14 +118,14 @@ impl Aof<File> {
         // Read/write access permits truncation under the same lock used for replay.
         let mut options = OpenOptions::new();
         options.read(true).write(true);
-        let (mut file, created) = match options.clone().create_new(true).open(&journal.path) {
+        let (file, created) = match options.clone().create_new(true).open(&journal.path) {
             Ok(file) => (file, true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 (options.open(&journal.path)?, false)
             }
             Err(error) => return Err(error),
         };
-        files::lock_file(&file).map_err(|error| {
+        let mut file = files::lock_file(file).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("cannot obtain exclusive journal lock: {error}"),
@@ -204,8 +205,8 @@ impl Aof<File> {
             ));
         }
         let now = image_time(store)?;
-        let (staged, mut file) = files::StagedFile::create(&journal.path)?;
-        files::lock_file(&file)?;
+        let (staged, file) = files::StagedFile::create(&journal.path)?;
+        let mut file = files::lock_file(file)?;
         let image = codec::write_image(&mut file, codec::HEADER, store, now)?;
         let mut aof = Self::new(file, config.policy);
         aof.sync()?;
@@ -242,8 +243,8 @@ impl Aof<File> {
             self.check_health()?;
             let path = &self.journal.as_ref().expect("open journal has a path").path;
             let now = image_time(store)?;
-            let (mut staged, mut replacement) = files::StagedFile::create(path)?;
-            files::lock_file(&replacement)?;
+            let (mut staged, replacement) = files::StagedFile::create(path)?;
+            let mut replacement = files::lock_file(replacement)?;
             let image = codec::write_image(&mut replacement, codec::HEADER, store, now)?;
             let sync_began = Instant::now();
             let result = sync(&mut replacement);

@@ -1,6 +1,7 @@
 //! Same-directory publication and path-stable exclusion for cooperating writers.
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -34,8 +35,43 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub(super) fn lock_file(file: &File) -> io::Result<()> {
-    file.try_lock().map_err(io::Error::from)
+/// An exclusively locked file. Closing alone is not enough on Unix: a process
+/// being started by another thread briefly holds a copy of the descriptor, and
+/// the lock lasts until every copy is closed. Unlocking ends it at once.
+pub(crate) struct LockedFile(File);
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl Deref for LockedFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Write for LockedFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+pub(super) fn lock_file(file: File) -> io::Result<LockedFile> {
+    file.try_lock()?;
+    Ok(LockedFile(file))
 }
 
 fn private_file() -> OpenOptions {
@@ -49,7 +85,7 @@ fn private_file() -> OpenOptions {
     options
 }
 
-pub(super) fn lock_path(path: &Path) -> io::Result<File> {
+pub(super) fn lock_path(path: &Path) -> io::Result<LockedFile> {
     let lock_path = suffixed(path, ".ferrumdb-lock");
     existing_file(&lock_path)?;
     let mut options = private_file();
@@ -61,8 +97,7 @@ pub(super) fn lock_path(path: &Path) -> io::Result<File> {
         // Unlike the data handles, the stable lock should deny delete/rename.
         options.share_mode(SHARE_READ | SHARE_WRITE);
     }
-    let lock = options.create(true).truncate(false).open(&lock_path)?;
-    lock_file(&lock)?;
+    let lock = lock_file(options.create(true).truncate(false).open(&lock_path)?)?;
     if lock.metadata()?.len() != 0 {
         return Err(io::Error::other(
             "persistence sidecar must be an empty lock file",

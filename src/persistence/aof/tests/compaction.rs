@@ -146,7 +146,7 @@ fn compaction_splits_large_images_and_holds_locks_across_rename() {
                             .contains("sidecar lock")
                     );
                     let file = OpenOptions::new().read(true).write(true).open(to).unwrap();
-                    assert!(files::lock_file(&file).is_err());
+                    assert!(files::lock_file(file).is_err());
                 };
                 blocked();
                 fs::rename(from, to)?;
