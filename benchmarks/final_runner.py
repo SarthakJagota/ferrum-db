@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -137,9 +138,9 @@ def build(version, revision, directory):
         [*cargo, "test", "--release", "--lib", "--no-run", "--message-format=json",
          "--target-dir", target], cwd=tree, text=True, encoding="utf-8")
     harness, = {m["executable"] for m in map(json.loads, messages.splitlines()) if m.get("executable")}
-    (directory / (version + base.EXE)).write_bytes(
-        (target / "release" / ("ferrumdb" + base.EXE)).read_bytes())
-    (directory / (version + "-hot" + base.EXE)).write_bytes(Path(harness).read_bytes())
+    # shutil.copy keeps the execute permission that Linux needs.
+    shutil.copy(target / "release" / ("ferrumdb" + base.EXE), directory / (version + base.EXE))
+    shutil.copy(harness, directory / (version + "-hot" + base.EXE))
 
 
 def build_load(directory):
@@ -147,8 +148,8 @@ def build_load(directory):
     target = base.TARGET / "final" / "worktree"
     subprocess.run(["cargo", "build", "--locked", "--release", "--example", "network_benchmark",
                     "--target-dir", target], cwd=base.ROOT, check=True)
-    (directory / ("load" + base.EXE)).write_bytes(
-        (target / "release" / "examples" / ("network_benchmark" + base.EXE)).read_bytes())
+    shutil.copy(target / "release" / "examples" / ("network_benchmark" + base.EXE),
+                directory / ("load" + base.EXE))
 
 
 def parse_hot(output):
