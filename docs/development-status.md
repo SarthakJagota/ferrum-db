@@ -2,11 +2,26 @@
 
 ## Resume here
 
-- **Complete:** Phases 1 through 10. Phase 10B was the final compatibility and reliability validation.
-- **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets and four eviction policies. No external runtime dependencies.
-- **Known test problem:** `idle_deadline_renews_on_partial_input_and_reclaims_capacity` in `tests/server_lifecycle.rs` fails intermittently on the Windows development machine. It also failed 3 of 6 runs on the unmodified Phase 9A commit, and passed 9 of 9 when run alone. In one traced failure a new connection took about 840 ms to answer PING, longer than the test's 700 ms idle limit. The cause of that delay is unknown. In ten alternating Phase 10A runs it failed once on the Phase 9 code and twice on the new code. It passed in all three final Phase 10B suites, which does not show that it is fixed.
-- **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can also exceed its 5-second limit. It failed 7 of 9 such runs on the Phase 9 code and takes about 10 ms alone.
-- **Next steps from the roadmap:** more data structures, replication, CI and Docker. Authentication and TLS would be needed before any use beyond loopback.
+- **Complete:** Phases 1 through 10, and Phase 11A: continuous integration, Docker and reproducible builds.
+- **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets, four eviction policies, graceful stop on signals, `--bind` and `--health-check`.
+- **Dependencies:** the executable uses `ctrlc` for signals. The library code uses only the standard library.
+- **Not yet verified:** the workflow has passed a linter, and its Linux steps have passed in a local container. It has not run on GitHub, because it has not been pushed.
+- **Before a public release:** choose a license. The repository has none, so others have no permission to use the code.
+- **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can exceed its 5-second limit. It takes about 10 ms alone.
+- **Next steps from the roadmap:** more data structures and replication. Authentication and TLS would be needed before any use on an untrusted network.
+
+## Phase 11A
+
+[CI](../.github/workflows/ci.yml) covers Linux and Windows with read-only permissions and actions pinned to commits. The [Docker image](deployment.md) is a two-stage build on distroless Debian, runs as a non-root user and has a health check. SIGTERM, SIGINT and SIGHUP drain the server. This was checked with real signals on Linux and in the container, and with Ctrl+Break on Windows.
+
+The intermittent failure of `idle_deadline_renews_on_partial_input_and_reclaims_capacity` came from the test process. With 12 tests at once on Windows, thread starts and joins sometimes stalled for over a second, longer than the test's 700 ms limit. It never failed in 20 runs with 4 or 8 test threads, or in 8 runs alone. The server was not changed. The test now runs without the others in its suite, with the same limits and exact counts, and passed 50 of 50 runs. Why Windows stalls there is still unknown. In a separate server process under connection churn, new connections took at most about half a second.
+
+Running every CI step on Linux for the first time found more problems, now fixed:
+
+- With the `lock-metrics` feature, a connection whose peer had already left was dropped before its command ran.
+- The journal lock was released only by closing the file. On Unix, a process being started by another thread could keep it held for a moment. The server starts no processes, so this affected the unit tests and could affect embedding programs. The lock is now released explicitly.
+- `final_runner.py` copied programs without their execute permission.
+- The large-value reliability check mistook memory kept by glibc for memory in use. It now makes glibc return large blocks, and its limit fell from 64 to 32 MiB.
 
 ## Phase 10B and Phase 10 completion
 

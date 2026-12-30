@@ -70,7 +70,7 @@ The longest mixed run was 20 seconds per engine. It can show a fast leak, not on
 
 | Topic | Result |
 | --- | --- |
-| Unsafe Rust | None. `Cargo.toml` now forbids it for the library, tools and tests. There are no runtime dependencies. |
+| Unsafe Rust | None. `Cargo.toml` now forbids it for the library, tools and tests. There were no runtime dependencies at the time of this audit. The executable has since gained `ctrlc`, for [signals](server-lifecycle.md#signals), and that crate and its own dependencies contain unsafe code. |
 | `unwrap` and `expect` in production code | No `unwrap` on input, network or file results. The remaining `expect`, `assert` and `panic` sites guard internal invariants, such as an index that must match the map. If one fails, the mutex is poisoned or the owner stops, and the server refuses further commands instead of using damaged state. |
 | Integer overflow | Wire lengths, integers, counters and deadlines use checked arithmetic. Statistics saturate. File offsets add lengths that were already bounded and read. |
 | Memory allocation | Declared sizes never cause an allocation. Buffers grow with received bytes up to 32 MiB per request. Journal frames are limited to 64 MiB and checked against the file size first. [Remaining limits](#remaining-limits) |
@@ -81,13 +81,13 @@ The longest mixed run was 20 seconds per engine. It can show a fast leak, not on
 | File formats | Both formats have a version, bounded lengths and checksums. Checksums detect accidents, not deliberate changes. |
 | Partial writes | A failed or partial append stops the server. Snapshots and compactions become visible only through a rename, after a sync. |
 | Failure recovery | Strict recovery refuses any damage. Tail repair is explicit, only removes an incomplete last record, and makes a backup first. |
-| Default exposure | 127.0.0.1 only. The executable has no option to listen elsewhere. |
+| Default exposure | 127.0.0.1. Another address needs an explicit `--bind` and prints a warning. |
 
 ## Security and exposure
 
 **FerrumDB has no authentication, no access control and no TLS.** Anyone who can connect can read, change and delete all data, make the server write its configured snapshot, and use its memory and connection slots.
 
-The executable always listens on 127.0.0.1. Other users and programs on the same computer can still connect. A Rust program that embeds the server can set another address in `ServerConfig`. Do not do that on a network, and do not forward the port, without a separate layer that authenticates and encrypts. Journals and snapshots are not encrypted.
+The executable listens on 127.0.0.1 by default. Other users and programs on the same computer can still connect. `--bind`, or `ServerConfig` in a Rust program that embeds the server, can select another address. It exists for containers. Do not use it on a network, and do not forward the port, without a separate layer that authenticates and encrypts. Journals and snapshots are not encrypted.
 
 ## Comparison with Redis
 
@@ -146,6 +146,6 @@ python3 -B benchmarks/redis_comparison.py --ferrumdb target/release/ferrumdb \
 - **Slow clients.** Idle disconnection is off by default. A client that sends one byte at a time keeps its slot even when it is on.
 - **Large commands.** One command runs at a time. SAVE, compaction, a slow sync or a 16 MiB value delays everyone else.
 - **Fairness.** With many busy clients on the mutex engine, one can wait up to about a second. [Tail latency](tail-latency.md)
-- **Stopping.** Only `--interactive` and the library's handle stop the server gracefully. Ctrl+C and SIGTERM end the process at once. Synchronous writes survive that. With `everysec` or `no`, writes that only a graceful stop would sync depend on the operating system.
+- **Stopping.** [Signals](server-lifecycle.md#signals) stop the server gracefully. SIGKILL ends it at once. Synchronous writes survive that. With `everysec` or `no`, writes that were not yet synced depend on the operating system.
 - **Empty journal.** If the process dies between creating a journal and writing its 12-byte header, the next start refuses the file. It holds no data and can be deleted.
 - **Not tested:** power loss, network filesystems, big-endian machines, macOS, runs longer than a few minutes, and real networks.

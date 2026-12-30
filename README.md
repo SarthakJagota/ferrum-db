@@ -1,10 +1,12 @@
 # FerrumDB
 
+[![CI](https://github.com/SarthakJagota/ferrum-db/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SarthakJagota/ferrum-db/actions/workflows/ci.yml)
+
 FerrumDB is a Rust systems engineering project to build a high-performance, Redis-compatible, in-memory key-value database from scratch.
 
-**Phase 9** adds configurable dataset budgets with `noeviction`, `allkeys-lru`, `allkeys-lfu` and `volatile-ttl` policies on both execution engines. FerrumDB supports 23 RESP2 server commands. [Memory management](docs/memory-management.md) · [Eviction](docs/eviction.md) · [Development status](docs/development-status.md)
+It supports 23 RESP2 commands, key expiration, an append-only journal, snapshots, and memory budgets with four eviction policies. [Installation and Docker](docs/deployment.md) · [Memory management](docs/memory-management.md) · [Eviction](docs/eviction.md) · [Development status](docs/development-status.md)
 
-Phase 6E added [connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) for [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
+[Connection limits, timeouts and graceful shutdown](docs/server-lifecycle.md) work the same on [both execution engines](docs/execution-engines.md). The mutex remains the default. The dedicated owner is experimental. The server listens on `127.0.0.1:6380` by default. Each server instance owns one database. Data survives client disconnects. A server with AOF enabled recovers recorded state on restart.
 
 ## How concurrent clients share data
 
@@ -273,7 +275,7 @@ A valid frame with a command error gets one bounded `-ERR` reply. The connection
 - [ ] Primary-replica replication
 - [x] [Matched performance comparison with Redis](docs/reliability.md#comparison-with-redis)
 - [x] [Final reliability checks and audit](docs/reliability.md)
-- [ ] CI/CD and Docker deployment
+- [x] [Continuous integration](.github/workflows/ci.yml) and a [Docker image](docs/deployment.md) built from source
 
 ## Use the storage library
 
@@ -494,12 +496,16 @@ Run `cargo run --release --example fragmented_array` to compare the two library 
 
 ## Build and run
 
-Use a stable Rust toolchain with Cargo that supports Rust 2024 (Rust 1.85 or newer). Run these commands from the repository root.
+You need Rust 1.89 or newer. CI and the measurements use Rust 1.100.1. Run these commands from the repository root.
 
 ```sh
-cargo build
-cargo run
+git clone https://github.com/SarthakJagota/ferrum-db.git
+cd ferrum-db
+cargo build --release --locked
+cargo run --release --locked
 ```
+
+To install the `ferrumdb` command for your user, run `cargo install --locked --path .`.
 
 After a successful bind, the server displays these lines and waits for connections.
 
@@ -515,7 +521,33 @@ cargo run --release -- --engine mutex
 cargo run --release -- --engine dedicated --queue-capacity 1024
 ```
 
-Use `cargo run -- --port 0` to let the OS choose a free loopback port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. For graceful shutdown, start with `--interactive` and type `shutdown` or `quit` locally. Ctrl+C can terminate the process without cleanup. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
+### Configuration examples
+
+```sh
+# In memory: data is lost when the server stops
+ferrumdb
+
+# Persistent: replay the journal on start, sync it every second
+ferrumdb --appendonly yes --aof-file ferrumdb.aof --appendfsync everysec
+
+# Cache: hold at most 64 MiB of keys and values, evict the least recently used
+ferrumdb --maxmemory 64MiB --maxmemory-policy allkeys-lru
+```
+
+Without installing, replace `ferrumdb` with `cargo run --release --`.
+
+### Docker
+
+```sh
+docker build --tag ferrumdb:dev .
+docker run --rm --name ferrumdb --publish 127.0.0.1:6380:6380 ferrumdb:dev
+```
+
+**Keep `127.0.0.1:` in `--publish`.** FerrumDB has no authentication or TLS and must never be reachable from an untrusted network. The [deployment guide](docs/deployment.md) covers persistent volumes, the health check, Compose examples and shutdown.
+
+### Options and shutdown
+
+Use `cargo run -- --port 0` to let the OS choose a free port, or `--port PORT` to select one. The banner prints the actual address. The standard-library examples below use the default port. Ctrl+C or SIGTERM stops the server gracefully. With `--interactive` you can also type `shutdown` or `quit`. If the port is occupied, startup fails with the address and the operating system's error. To print the version and exit without binding a socket, run `cargo run -- --version`.
 
 Use `cargo run -- --help` for all options. Timeouts use whole seconds. A response has 30 seconds to write by default. Shutdown allows 5 seconds before forcing remaining sockets closed. Restart recovery requires enabling the AOF.
 
@@ -559,7 +591,7 @@ redis-cli -2 -h 127.0.0.1 -p 6380 SET demo:a 10 XX
 redis-cli -2 -h 127.0.0.1 -p 6380 DEL demo:a demo:b
 ```
 
-Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply for the first eight calls. The remaining five return `OK`, `["1", "2", nil]`, a null reply, `OK` and `2`. These redis-cli examples are provided for manual checks. This environment had redis-py available through an isolated installation and no redis-cli executable.
+Expect `PONG`, `hello`, `FerrumDB`, `OK`, `Sarthak`, `2`, `1` and a null reply for the first eight calls. The remaining five return `OK`, `["1", "2", nil]`, a null reply, `OK` and `2`. These examples are for manual checks.
 
 ### Independent client verification
 
@@ -568,7 +600,7 @@ The optional [redis-py check](tests/redis_interop.py) runs both engines in turn 
 ~~~powershell
 cargo build --release
 python -m venv target/interop-env
-.\target\interop-env\Scripts\python.exe -m pip --require-virtualenv install redis==8.2.1
+.\target\interop-env\Scripts\python.exe -m pip --require-virtualenv install --require-hashes -r tests/requirements-interop.txt
 .\target\interop-env\Scripts\python.exe -B tests/redis_interop.py
 .\target\interop-env\Scripts\python.exe -B tests/redis_concurrency.py
 ~~~
@@ -591,12 +623,24 @@ python3 -B tests/redis_differential.py --redis-server /path/to/redis-server
 
 Install `rustfmt` and Clippy with `rustup component add rustfmt clippy` if your toolchain is missing them.
 
+These are the steps that [CI](.github/workflows/ci.yml) runs on Linux and Windows. `Cargo.lock` fixes every dependency version. To match CI's compiler, run `rustup toolchain install 1.100.1` and put `+1.100.1` after `cargo`. Run the test suites one at a time, because some tests have time limits.
+
 ```sh
 cargo fmt --check
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo check --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked
+cargo test --locked --release
+cargo test --locked --all-features
+cargo build --locked --release
+python -B -m unittest discover -s tests -p "test_*.py"
+python -B tests/reliability.py --seconds 5
+cargo bench --locked --bench storage -- --test
+docker build --tag ferrumdb:dev .
+python -B tests/docker_smoke.py --image ferrumdb:dev
 ```
+
+The benchmark command runs each benchmark once to prove that it works. CI records no timings, because shared machines are too noisy.
 
 Run `cargo test --test concurrency` for coordinated TCP races. Add `-- --test-threads=1` to run the tests one at a time while each test still uses concurrent clients.
 
@@ -669,6 +713,6 @@ On failure, proptest tries smaller inputs and prints the minimized example. Keep
 
 ## Current limitations
 
-FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable binds to 127.0.0.1 only. **It has no authentication, access control or TLS**, so never expose it to a network. [Security and exposure](docs/reliability.md#security-and-exposure) Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
+FerrumDB is an educational project. It implements a [subset of Redis commands](docs/compatibility.md) and is unsuitable for production use. The executable listens on 127.0.0.1 unless you pass `--bind`. **It has no authentication, access control or TLS**, so never expose it to an untrusted network. [Security and exposure](docs/reliability.md#security-and-exposure) Each connected client consumes a thread, a socket and private buffers. The default admission limit is 128 clients. Idle expiry is disabled by default. Active sockets and large buffers can still exhaust resources, and large commands delay other commands on either engine. A poisoned mutex or failed database owner requires a restart. Inline commands, RESP3, MSETNX, INCRBYFLOAT and the SET GET modifier are unsupported over TCP.
 
 The noeviction policy can reclaim due records during admission. Its logical budget leaves runtime buffers, allocator overhead and OS memory outside the limit. Strict AOF recovery is the default. Journals grow until compacted, and an `everysec` sync can take longer than its scheduled interval. [Memory limitations](docs/memory-management.md) · [Persistence limits](docs/persistence.md#synchronization-and-acknowledgement)
