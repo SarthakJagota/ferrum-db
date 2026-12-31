@@ -146,7 +146,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo bench --locked --bench storage -- --test
-      - run: python -B benchmarks/final_runner.py --smoke --before HEAD --output target/ci-smoke
+      # Outside target/, because the cache restores empty directories there and the
+      # runner accepts only a new one.
+      - run: python -B benchmarks/final_runner.py --smoke --before HEAD --output "$RUNNER_TEMP/smoke"
 
   docker:
     name: Docker image
