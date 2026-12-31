@@ -4,7 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## Unreleased
 
-Nothing has been released yet. This is the content planned for the first release.
+## 0.1.0 - 2026-12-31
+
+The first release, under the MIT license.
 
 ### Added
 

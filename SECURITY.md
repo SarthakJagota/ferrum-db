@@ -24,7 +24,7 @@ These are known and need no private report:
 
 ## Supported versions
 
-Only the newest commit on `main` receives fixes. There are no releases yet.
+Only the newest release and the newest commit on `main` receive fixes.
 
 ## Reporting a vulnerability
 

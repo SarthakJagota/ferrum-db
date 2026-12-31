@@ -1,11 +1,10 @@
 # Releasing
 
-Nothing here runs automatically. The owner decides on the license and version and publishes the release.
+Nothing here runs automatically. The owner decides on the version and publishes the release.
 
 ## Before the first release
 
-1. **Choose a license** and add it as `LICENSE`. Set `license` in `Cargo.toml`, and update the License section of the [README](../README.md) and [CONTRIBUTING.md](../CONTRIBUTING.md). Without a license, others may not use the code, so do not publish binaries either.
-2. **Turn on private vulnerability reporting** in the repository settings, under Security. [SECURITY.md](../SECURITY.md) refers to it.
+**Turn on private vulnerability reporting** in the repository settings, under Security. [SECURITY.md](../SECURITY.md) refers to it.
 
 ## Version
 
@@ -18,7 +17,7 @@ Nothing here runs automatically. The owner decides on the license and version an
 
 ## Build and check
 
-1. In [CHANGELOG.md](../CHANGELOG.md), turn Unreleased into the version and date. Update "Supported versions" in SECURITY.md and the note on binaries in the README.
+1. In [CHANGELOG.md](../CHANGELOG.md), turn Unreleased into the version and date. For 0.1.0 this is done. Correct the date if the release happens on another day.
 2. Commit, push, and wait for CI to pass on that commit.
 3. In a **fresh clone** of that commit, build on Windows with Rust 1.100.1:
 

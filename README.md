@@ -60,7 +60,7 @@ cargo install --locked --path .    # installs the ferrumdb command for your user
 cargo build --release --locked     # or only build target/release/ferrumdb
 ```
 
-`Cargo.lock` fixes every dependency version. There are no published binaries, crates or images yet.
+`Cargo.lock` fixes every dependency version. Windows and Linux programs are attached to each [release](https://github.com/SarthakJagota/ferrum-db/releases). No crate or container image is published.
 
 ## Configuration
 
@@ -226,4 +226,4 @@ These are ideas without dates. [Project history](docs/development-status.md)
 
 ## License
 
-The owner has not chosen a license yet. Until then, no permission to use, copy or distribute this code is granted beyond what [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users) allow.
+[MIT](LICENSE)
