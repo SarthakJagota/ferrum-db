@@ -2,7 +2,7 @@
 
 Bug reports and questions are welcome as [issues](https://github.com/SarthakJagota/ferrum-db/issues). Report security problems as described in [SECURITY.md](SECURITY.md) instead.
 
-**The project has no license yet.** Please ask in an issue before you write code, because the terms for contributions are not settled.
+FerrumDB uses the [MIT license](LICENSE). By contributing, you agree that your work is published under it.
 
 ## Reporting a bug
 

@@ -6,6 +6,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "A Redis-compatible in-memory key-value database built from scratch"
 repository = "https://github.com/SarthakJagota/ferrum-db"
+license = "MIT"
 publish = false
 
 [features]

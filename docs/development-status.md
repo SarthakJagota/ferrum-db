@@ -6,7 +6,8 @@
 - **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets, four eviction policies, graceful stop on signals, `--bind` and `--health-check`.
 - **Dependencies:** the executable uses `ctrlc` for signals. The library code uses only the standard library.
 - **CI:** all 15 jobs passed on GitHub on 2026-12-30, on Linux and Windows, for commit 6abaa05.
-- **Before a release:** the owner must choose a license and turn on private vulnerability reporting.
+- **License:** MIT.
+- **Before a release:** the owner must turn on private vulnerability reporting.
 - **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can exceed its 5-second limit. It takes about 10 ms alone.
 - **Next steps from the roadmap:** more data structures and replication. Authentication and TLS would be needed before any use on an untrusted network.
 
