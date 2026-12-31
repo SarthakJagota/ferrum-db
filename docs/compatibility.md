@@ -1,6 +1,6 @@
 # FerrumDB Redis compatibility
 
-FerrumDB 0.1.0 implements 23 commands over RESP2: 22 that Redis also has, and `FERRUMDB.COMPACT`. This is an educational project with no production readiness claim. It has no authentication and no TLS, and the executable listens on 127.0.0.1 only. [Security and exposure](reliability.md#security-and-exposure)
+FerrumDB 0.1.0 implements 23 commands over RESP2: 22 that Redis also has, and `FERRUMDB.COMPACT`. This is an educational project with no production readiness claim. It has no authentication and no TLS, and the executable listens on 127.0.0.1 by default. [Security and exposure](reliability.md#security-and-exposure)
 
 ## Comparison with real Redis servers
 
@@ -120,7 +120,7 @@ python3 -B tests/redis_differential.py --redis-server /path/to/redis-server
 
 ## Reproduce the independent check
 
-Use the [isolated environment instructions](../README.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 23 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
+Use the [isolated environment instructions](testing.md#independent-client-verification). The script starts a private release executable with `--port 0` on 127.0.0.1, reads the assigned port, checks all 23 commands, disconnects and reconnects, verifies cleanup and stops the child process. It never connects to an external Redis server. The ordinary Python demonstrations and tests require only the standard library.
 
 Use `redis.Redis(host="127.0.0.1", port=port, db=0, protocol=2, driver_info=None, decode_responses=False, max_connections=1)` with the verified redis-py version. Each pool has one connection. The original check opens clients in sequence to isolate handshake and reconnect counters. A non-transactional pipeline returned `[True, 42, b"42", 7, 7, 3]` after SET, INCR, GET, APPEND, STRLEN and DBSIZE.
 

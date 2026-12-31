@@ -5,7 +5,7 @@ This report covers the final validation of FerrumDB 0.1.0 (Phase 10B, 29 Decembe
 **Summary**
 
 - Replies matched Redis 8.12.2 and 7.4.12 byte for byte on the shared commands, apart from a [short list of exact differences](compatibility.md#comparison-with-real-redis-servers).
-- Eleven black-box reliability checks pass on both engines, on Windows and on Linux.
+- Eleven black-box reliability checks passed on both engines, on Windows and on Linux. Two were added later, for stop signals and for the demonstration clients.
 - Four defects were fixed: a server shutdown when file descriptors ran out, 44 ms pipeline stalls on Linux, missing directory syncs, and one wrong error precedence.
 - FerrumDB is faster than Redis in some of the measured settings and slower in others. [The comparison](#comparison-with-redis) states each one and the processor time it cost.
 

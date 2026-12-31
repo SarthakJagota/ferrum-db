@@ -34,7 +34,7 @@ SIGTERM, SIGINT and SIGHUP on Unix, and Ctrl+C and Ctrl+Break on Windows, start 
 
 `nohup` does not protect the server from a closing terminal, because the server handles SIGHUP itself. Use a service manager, `setsid` or a container.
 
-The standard library has no signal API, and this project forbids unsafe code, so the executable uses the small [`ctrlc`](https://crates.io/crates/ctrlc) crate. It is the only direct runtime dependency. It runs the callback on an ordinary thread, where taking a lock is safe. The library never installs a handler, so programs that embed the server keep control of their own signals.
+The standard library has no signal API, and this project forbids unsafe code, so the executable uses the small [`ctrlc`](https://docs.rs/ctrlc) crate. It is the only direct runtime dependency. It runs the callback on an ordinary thread, where taking a lock is safe. The library never installs a handler, so programs that embed the server keep control of their own signals.
 
 ## Admission and worker ownership
 

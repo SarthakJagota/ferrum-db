@@ -177,4 +177,4 @@ cargo test --test tcp_server
 
 The TCP and concurrency helpers run each scenario on both engines, using a one-message inbox for the dedicated tests. The test harness binds ephemeral loopback ports, uses bounded channels and socket deadlines, and waits for explicit replies. Serialized test execution runs one test at a time. Workers inside that test still run concurrently. The slow-reader test pauses after the header of a 16 MiB payload, lets a second connection change the key and verifies the original payload. The test makes no assumption about the kernel's send buffer capacity.
 
-For an interactive run, see the [standard-library demonstration](../README.md#try-the-server) and [optional redis-py checks](../README.md#independent-client-verification). These workloads test correctness. The [storage benchmark](benchmarks.md) measures a different path.
+For an interactive run, see the [standard-library demonstration](testing.md#try-the-server) and [optional redis-py checks](testing.md#independent-client-verification). These workloads test correctness. The [storage benchmark](benchmarks.md) measures a different path.

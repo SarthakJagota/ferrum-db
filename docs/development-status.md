@@ -2,13 +2,19 @@
 
 ## Resume here
 
-- **Complete:** Phases 1 through 10, and Phase 11A: continuous integration, Docker and reproducible builds.
+- **Complete:** Phases 1 through 11. Phase 11B prepared the first release, which has not been published. [Release report](release-report.md) · [Remaining steps](releasing.md)
 - **Current features:** 23 RESP2 commands, mutex (default) and dedicated engines, expiration, AOF, snapshots, compaction, recovery, memory budgets, four eviction policies, graceful stop on signals, `--bind` and `--health-check`.
 - **Dependencies:** the executable uses `ctrlc` for signals. The library code uses only the standard library.
-- **Not yet verified:** the workflow has passed a linter, and its Linux steps have passed in a local container. It has not run on GitHub, because it has not been pushed.
-- **Before a public release:** choose a license. The repository has none, so others have no permission to use the code.
+- **CI:** all 15 jobs passed on GitHub on 2026-12-30, on Linux and Windows, for commit 6abaa05.
+- **Before a release:** the owner must choose a license and turn on private vulnerability reporting.
 - **Run test suites one at a time.** With several suites competing for the processor, `repeated_finite_servers_join_and_start_with_fresh_state` can exceed its 5-second limit. It takes about 10 ms alone.
 - **Next steps from the roadmap:** more data structures and replication. Authentication and TLS would be needed before any use on an untrusted network.
+
+## Phase 11B
+
+The README became a short overview, and its details moved to [commands](commands.md), [protocol](protocol.md), [storage](storage.md) and [testing](testing.md). A [topic index](README.md), [changelog](../CHANGELOG.md), [contributing guide](../CONTRIBUTING.md) and [security policy](../SECURITY.md) are new. `tests/check_docs.py` checks links in CI, and `scripts/package_release.py` builds release archives. No server code changed.
+
+The audit found no secrets, personal paths or generated files in the repository or its history. It did find that an ordinary build stores the builder's home directory in the program, inside panic messages of dependencies. The packaging script removes such paths and refuses a program that contains them.
 
 ## Phase 11A
 

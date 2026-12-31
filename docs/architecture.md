@@ -1,4 +1,6 @@
-# FerrumDB architecture
+# FerrumDB design record
+
+This page records design decisions in the order they were made, newest first, with the numbers and test counts of that time. For the current design start with the [overview](README.md). It links one page per topic.
 
 ## Dataset memory admission
 
@@ -215,7 +217,7 @@ Let K be the key length, A the suffix length and L the old payload length. Costs
 
 The [TCP boundary test](../tests/tcp_server.rs) streams a 16 MiB minus one byte prefix in 16 KiB chunks, appends the last byte and checks every byte returned after an oversized append fails. It then pings the server and deletes the key. Another test sends a bulk declaration one byte over the decoder limit and verifies the next connection can read the original data.
 
-Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks the initial key count, verifies appends across connections and removes only its uniquely named keys. The final DBSIZE check assumes other clients leave the database count unchanged. See the [demo instructions](../README.md#try-the-server) and [property test commands](../README.md#command-properties).
+Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks the initial key count, verifies appends across connections and removes only its uniquely named keys. The final DBSIZE check assumes other clients leave the database count unchanged. See the [demo instructions](testing.md#try-the-server) and [property test commands](testing.md#command-properties).
 
 ## Phase 5C integer commands
 
@@ -253,9 +255,9 @@ Each success, including an adjustment of zero, installs canonical decimal bytes,
 
 [Command tests](../src/command/tests/integers.rs) check exact bytes and snapshots before and after errors. [TCP tests](../tests/tcp_server.rs) cover one-byte writes, binary keys, reconnects, both arithmetic pipelines and recovery. For example, `INCR` at the maximum returns an error, a pipelined GET still returns `9223372036854775807` and DECR then succeeds.
 
-The [command model](../tests/command_properties.rs) parses into `i128`, checks the signed 64-bit range and compares the formatted result with the input to decide whether it was canonical. It models the minimum-decrement restriction separately, adds a signed delta in `i128` and checks the result range before updating the reference slot. The mixed pipeline compares replies, contents and accounting after each step. Two focused properties check signed updates and operand rejection. See [reproducible test commands](../README.md#command-properties).
+The [command model](../tests/command_properties.rs) parses into `i128`, checks the signed 64-bit range and compares the formatted result with the input to decide whether it was canonical. It models the minimum-decrement restriction separately, adds a signed delta in `i128` and checks the result range before updating the reference slot. The mixed pipeline compares replies, contents and accounting after each step. Two focused properties check signed updates and operand rejection. See [reproducible test commands](testing.md#command-properties).
 
-Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks a counter across two connections, verifies arithmetic and bulk reads, recovers from errors and removes its temporary keys. See the [client instructions](../README.md#try-the-server) for the RESP2 smoke test and current interoperability limits.
+Run `cargo run` and then `python examples/database_client.py` in another terminal. The demo checks a counter across two connections, verifies arithmetic and bulk reads, recovers from errors and removes its temporary keys. See the [client instructions](testing.md#try-the-server) for the RESP2 smoke test and current interoperability limits.
 
 ## Phase 5B multi-key commands and conditional writes
 
@@ -281,7 +283,7 @@ The [dispatcher](../src/command.rs) still accepts an owned `Frame` and an exclus
 
 For example, two one-byte hits, a miss and an empty value require `4 + 7 + 7 + 5 + 6 = 29` bytes. Repeating a 64 KiB bulk string 512 times requires exactly 32 MiB of payload before framing and therefore exceeds the limit.
 
-The sizing pass visits borrowed lengths. Header digit counts are bounded by the width of `usize`. Checked additions reject overflow and the pass stops at the first excess. Equality with the limit succeeds. The error path returns only `-ERR response exceeds configured limit\r\n` before allocating result payloads or encoding any array bytes. Successful replies clone each present position into an owned frame. The normal encoder writes that frame, and the following pipelined request gets a fresh budget. See the [ordered pipeline example](../README.md#pipeline-example).
+The sizing pass visits borrowed lengths. Header digit counts are bounded by the width of `usize`. Checked additions reject overflow and the pass stops at the first excess. Equality with the limit succeeds. The error path returns only `-ERR response exceeds configured limit\r\n` before allocating result payloads or encoding any array bytes. Successful replies clone each present position into an owned frame. The normal encoder writes that frame, and the following pipelined request gets a fresh budget. See the [ordered pipeline example](commands.md#pipeline-example).
 
 Three measurements have different scopes.
 
@@ -303,7 +305,7 @@ By default the executable binds to `127.0.0.1:6380`. Each call to `server::serve
 
 ### Execution and ownership
 
-`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Command names and the NX and XX option tokens use ASCII case folding. Keys stay binary. Only integer operations interpret stored bytes as decimal text. The [command table](../README.md#supported-commands) gives exact RESP2 examples.
+`command::execute(request: Frame, store: &mut Store) -> Frame` is synchronous and has no socket dependency. The decoder owns the request. It emits a frame only after its last terminator. The dispatcher checks the array shape, bulk-string name, all argument types and command arity before mutation. Command names and the NX and XX option tokens use ASCII case folding. Keys stay binary. Only integer operations interpret stored bytes as decimal text. The [command table](commands.md#supported-commands) gives exact RESP2 examples.
 
 | Request | Storage interaction | Response |
 | --- | --- | --- |
@@ -332,7 +334,7 @@ Other clients can run while a worker is waiting for input or sending its respons
 - `src/command/tests.rs` checks exact response frames, error bounds, ownership and byte and event counters.
 - `tests/command_properties.rs` builds histories of 1–48 steps with four binary keys, 0–128 payload bytes and up to eight keys per valid multi-key command. It encodes the pipeline, feeds chunks of 1–256 bytes through the incremental decoder, executes each request, encodes the reply and checks its stateless decode against an independent array model. It compares each step with direct execution and checks all modeled keys, logical bytes, value capacities, peak and event counters. Seven focused properties exercise invalid DEL and MSET inputs, ordered single-command equivalence, the conditional-write membership rule, signed arithmetic, invalid operands and binary append histories.
 - `tests/tcp_server.rs` checks exact wire replies on ephemeral loopback ports, sequential clients, independent servers, ordered pipelines, fragmentation, a 1 MiB round trip, partial disconnects and unsuccessful writes. Shutting down a server socket's write side forces the reply failure without a reset race. Since the first client cannot receive an acknowledgement, the observer uses bounded INFO probes and accounts for each probe before checking exact totals.
-- [Run both Python demos and the RESP2 CLI examples](../README.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](../README.md#command-properties) include the extended run.
+- [Run both Python demos and the RESP2 CLI examples](testing.md#try-the-server) against a local server. The database demo uses unique temporary keys and verifies cleanup. [Command property instructions](testing.md#command-properties) include the extended run.
 
 ## Phase 4D storage measurements
 
@@ -340,7 +342,7 @@ The [storage benchmarks](benchmarks.md) exercise the public API from a separate 
 
 ## Phase 4C memory accounting
 
-Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public `Store::stats(&self) -> StorageStats` returns a detached copy of the measurements. A caller can retain that snapshot across later mutations without borrowing the map or changing the counters. See the [usage example](../README.md#storage-statistics) or run `cargo run --example storage_stats`.
+Every `Store` owns a private `Accounting` in `src/storage/stats.rs`. The public `Store::stats(&self) -> StorageStats` returns a detached copy of the measurements. A caller can retain that snapshot across later mutations without borrowing the map or changing the counters. See the [usage example](storage.md#storage-statistics) or run `cargo run --example storage_stats`.
 
 ### Measured quantities
 
@@ -383,7 +385,7 @@ A failed operation can still affect table capacity, so each snapshot queries the
 
 Each side's length sum is at most its capacity sum. Combined spare space is nonnegative, peak is at least the current dataset, and map capacity covers the current key count. An empty store has zero logical bytes and zero retained vector capacity, even after a large clear.
 
-`src/storage/stats/tests.rs` is compiled only for tests. It independently scans the map and sums lengths and capacities after every generated action. A separate model holds optional payloads for four distinct binary keys, predicts conditional and arithmetic outcomes, and computes the peak from the completed logical state. Generated histories contain 1–64 operations. A second property varies capacities on repeated equal binary keys. Deterministic tests cover growth, deletion, reinsertion, large replacements and saturated event counters. See [test commands](../README.md#storage-tests).
+`src/storage/stats/tests.rs` is compiled only for tests. It independently scans the map and sums lengths and capacities after every generated action. A separate model holds optional payloads for four distinct binary keys, predicts conditional and arithmetic outcomes, and computes the peak from the completed logical state. Generated histories contain 1–64 operations. A second property varies capacities on repeated equal binary keys. Deterministic tests cover growth, deletion, reinsertion, large replacements and saturated event counters. See [test commands](testing.md#storage-tests).
 
 ### Cost and boundaries
 
@@ -395,7 +397,7 @@ The optional budget uses the logical length measurements. Retained capacity and 
 
 ## Phase 4B extended storage
 
-The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. The TCP dispatcher exposes a [subset of these methods](../README.md#supported-commands). The [library examples](../README.md#extended-storage-operations) run without a server.
+The public API remains `ferrumdb::storage::{Store, Value}` with a new `StorageError` export. `src/storage.rs` owns the map, conditional writes and batches. Its private `storage/strings.rs` submodule groups string operations, integer parsing and errors. Both modules implement methods on the same store. The TCP dispatcher exposes a [subset of these methods](commands.md#supported-commands). The [library examples](storage.md#extended-storage-operations) run without a server.
 
 ### Conditions and batches
 
@@ -452,7 +454,7 @@ K is the key byte length, B the number of batch positions, H the sum of their ke
 | `len()` and `is_empty()` | Report the logical number of keys and whether it is zero. |
 | `clear()` | Drops every entry and retains the map allocation for reuse. |
 
-See the [compiling storage example](../README.md#use-the-storage-library). The effective signature of `get` is `fn get<'a>(&'a mut self, key: &[u8]) -> Option<&'a Value>`. The slice may expire before the result. The store must remain alive, and Rust prevents a mutable borrow of the store while the returned reference is still in use. Replaced and removed values can outlive the store.
+See the [compiling storage example](storage.md#use-the-storage-library). The effective signature of `get` is `fn get<'a>(&'a mut self, key: &[u8]) -> Option<&'a Value>`. The slice may expire before the result. The store must remain alive, and Rust prevents a mutable borrow of the store while the returned reference is still in use. Replaced and removed values can outlive the store.
 
 ### Lookup and cost
 
@@ -480,11 +482,11 @@ The standalone store has no enforced size limit or synchronization. The server o
 
 Unit tests check buffer ownership, reuse and length bounds without huge allocations. Public API tests exercise the original store, the extended operations, growth to 10,000 keys, integer boundaries and large binary payloads.
 
-Twelve properties include mixed histories of 1–48 operations over four reusable binary key slots. Inputs have 0–32 key bytes and 0–256 payload bytes, with up to six pairs per write batch or eight keys per read, deletion or existence check. Appends can produce longer values. A linear vector model checks the return value, count, emptiness, membership and every candidate key after each operation, including failures. The model validates decimal text by parsing to `i128`, checking `i64` range and comparing the formatted bytes. It computes results in `i128` before checking the output range. [Run or replay the tests](../README.md#storage-tests) with a fixed seed. These bounded samples cannot establish correctness for every history.
+Twelve properties include mixed histories of 1–48 operations over four reusable binary key slots. Inputs have 0–32 key bytes and 0–256 payload bytes, with up to six pairs per write batch or eight keys per read, deletion or existence check. Appends can produce longer values. A linear vector model checks the return value, count, emptiness, membership and every candidate key after each operation, including failures. The model validates decimal text by parsing to `i128`, checking `i64` range and comparing the formatted bytes. It computes results in `i128` before checking the output range. [Run or replay the tests](testing.md#storage-tests) with a fixed seed. These bounded samples cannot establish correctness for every history.
 
 ## Phase 3E RESP2 over TCP
 
-FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) on `127.0.0.1:6380`. See the [client examples](../README.md#try-the-server) for `redis-cli -2` and `python examples/resp2_client.py`. Inline commands and RESP3 are unsupported.
+FerrumDB serves a subset of [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) on `127.0.0.1:6380`. See the [client examples](testing.md#try-the-server) for `redis-cli -2` and `python examples/resp2_client.py`. Inline commands and RESP3 are unsupported.
 
 ### Connection lifecycle
 
@@ -542,7 +544,7 @@ Unit tests check internal budgets and operation counts. Integration tests exerci
 
 The pipeline test records end offsets during encoding and checks each decoder against them. This catches byte-count errors even when both decoders return equal values. Existing full-size tests check budget exhaustion and renewal across frames.
 
-Each property runs 256 generated cases by default. Shrinking searches for a simpler failing input, for example by dropping children or shortening a payload. Saved seeds replay before fresh cases. Follow the [rerun instructions](../README.md#generated-protocol-tests) for single properties and extended verification. Bounded samples leave combinations unexplored, and shared implementation assumptions can affect both decoders. Exact-byte and boundary tests provide independent checks.
+Each property runs 256 generated cases by default. Shrinking searches for a simpler failing input, for example by dropping children or shortening a payload. Saved seeds replay before fresh cases. Follow the [rerun instructions](testing.md#generated-protocol-tests) for single properties and extended verification. Bounded samples leave combinations unexplored, and shared implementation assumptions can affect both decoders. Exact-byte and boundary tests provide independent checks.
 
 ## Phase 3C incremental RESP2 decoding
 
@@ -550,7 +552,7 @@ The library offers two parsing strategies. Use `decode(&input)` when the caller 
 
 ### Lifecycle and byte ownership
 
-`new()` and `Default` start at an idle boundary. Each `feed(&[u8])` borrows new bytes for that call. On success, the consumed count refers only to that slice. A nonempty slice always advances. An incomplete result consumes the full slice, and an empty slice returns `(0, None)`. On completion, process the returned frame and feed any suffix again. The decoder retains no references to the caller's buffer. See the [working example](../README.md#decode-fragmented-input).
+`new()` and `Default` start at an idle boundary. Each `feed(&[u8])` borrows new bytes for that call. On success, the consumed count refers only to that slice. A nonempty slice always advances. An incomplete result consumes the full slice, and an empty slice returns `(0, None)`. On completion, process the returned frame and feed any suffix again. The decoder retains no references to the caller's buffer. See the [working example](protocol.md#decode-fragmented-input).
 
 | State | Work and transition |
 | --- | --- |
@@ -651,107 +653,3 @@ A bulk string owns a `Vec<u8>`. Its `$` header contains the byte length, followe
 3. After validation, the writer appends headers and data in order. `write!` formats decimal numbers directly into the vector. `extend_from_slice` copies bulk bytes without decoding. Multiple calls append consecutive frames. Use `clear()` between independent outputs to retain capacity.
 
 Validation adds a traversal but skips scanning bulk payloads. For a frame with N nodes, B encoded bytes, and depth D, encoding takes amortized O(N + B) time and O(D) auxiliary stack space. The destination needs B additional bytes and may grow. The encoder has no separate byte-size limit and requires the complete frame and output in memory.
-
-## Planned responsibilities
-
-| Component | Responsibility |
-| --- | --- |
-| Entry point | Wire together configuration and runtime components as they are introduced. |
-| Server | Bind the TCP listener, manage connection lifecycles, own the synchronization boundary and perform per-connection network I/O. |
-| Protocol | Decode and encode RESP2 frames. Test framing with raw byte sequences, including partial reads and multiple frames in one buffer. |
-| Commands | Validate names, arity, and argument types. Execute Redis command semantics through the store API and produce transport-independent replies. |
-| Storage | Own keys, typed values, and metadata. Enforce expiration at access time and support bounded background cleanup. Account for memory and apply the configured eviction policy. |
-| Persistence | Record ordered mutations in an append-only file, save consistent snapshots, and restore state from snapshots and logs. Define when writes are acknowledged and how recovery handles a partial log tail. |
-| Replication | Stream a consistent initial state to replicas and apply subsequent mutations in primary order. Define how a replica catches up after reconnecting. |
-| Configuration | Parse and validate settings such as the listen address, memory limit, eviction policy, and persistence paths when those features are introduced. |
-
-## Future ownership and concurrency
-
-The current thread-per-connection design needs resource limits and a shutdown policy. A future asynchronous transport could retain the same private socket and decoder ownership. Release shared access before socket I/O. Synchronous AOF writes use the database execution boundary to preserve mutation order. Evaluate contention with measurements before changing the locking strategy.
-
-## Proposed directory structure
-
-```text
-ferrumdb/
-├── src/
-│   ├── main.rs
-│   ├── lib.rs
-│   ├── runtime.rs
-│   ├── config.rs
-│   ├── server/
-│   ├── protocol/
-│   │   ├── mod.rs
-│   │   ├── frame.rs
-│   │   ├── decoder.rs
-│   │   ├── incremental.rs
-│   │   ├── error.rs
-│   │   └── encoder.rs
-│   ├── command.rs
-│   ├── command/
-│   │   ├── info.rs
-│   │   ├── integers.rs
-│   │   ├── strings.rs
-│   │   ├── tests.rs
-│   │   └── tests/
-│   │       ├── batches.rs
-│   │       ├── info.rs
-│   │       ├── integers.rs
-│   │       └── strings_and_size.rs
-│   ├── storage.rs
-│   ├── storage/
-│   │   ├── stats.rs
-│   │   ├── stats/
-│   │   │   └── tests.rs
-│   │   └── strings.rs
-│   ├── persistence/
-│   └── replication/
-├── tests/
-│   ├── command_properties.rs
-│   ├── concurrency.rs
-│   ├── redis_concurrency.py
-│   ├── redis_interop.py
-│   ├── resp2_decoder.rs
-│   ├── resp2_incremental.rs
-│   ├── resp2_encoder.rs
-│   ├── resp2_properties.rs
-│   ├── startup.rs
-│   ├── storage.rs
-│   ├── storage_operations.rs
-│   ├── storage_properties.rs
-│   ├── storage_stats.rs
-│   ├── tcp_server.rs
-│   ├── test_database_client.py
-│   └── test_network_benchmark.py
-├── examples/
-│   ├── concurrent_clients.py
-│   ├── database_client.py
-│   ├── fragmented_array.rs
-│   ├── network_benchmark.rs
-│   ├── network_benchmark/
-│   │   ├── tests.rs
-│   │   └── workload.rs
-│   ├── resp2_client.py
-│   └── storage_stats.rs
-├── benches/
-│   ├── common/mod.rs
-│   └── storage.rs
-├── benchmarks/
-│   ├── export.py
-│   ├── network_report.py
-│   ├── network_runner.py
-│   ├── report.py
-│   ├── results/network/
-│   └── results/storage_baseline.csv
-├── docs/
-│   ├── benchmarks.md
-│   ├── compatibility.md
-│   ├── concurrency.md
-│   ├── network-benchmarks.md
-│   └── architecture.md
-├── .gitignore
-├── Cargo.lock
-├── Cargo.toml
-└── README.md
-```
-
-The current `server.rs` has one optional submodule, `server/metrics.rs`. Add other modules as their features arrive. Keep focused unit tests near their implementations and use `tests/` for checks that exercise the executable or multiple components.
