@@ -1,5 +1,6 @@
 """Check the running FerrumDB server using only Python's standard library."""
 
+import argparse
 import socket
 import sys
 
@@ -26,8 +27,8 @@ def check_reply(client, expected):
     print(f"Verified {expected!r}")
 
 
-def main():
-    with socket.create_connection(("127.0.0.1", 6380), timeout=5) as client:
+def main(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         client.sendall(request(b"PING"))
         check_reply(client, b"+PONG\r\n")
 
@@ -44,7 +45,10 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=6380)
+    port = parser.parse_args().port
     try:
-        main()
+        main(port)
     except (OSError, EOFError, ValueError) as error:
         sys.exit(f"FerrumDB check failed: {error}")

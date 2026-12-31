@@ -18,6 +18,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -670,8 +671,22 @@ def signals(engine, _):
     return "graceful exit 0 and data kept after " + ", ".join(names)
 
 
+def demos(engine, _):
+    """The demonstration clients check their own replies and must keep working."""
+    names = ("resp2_client", "database_client", "expiration", "concurrent_clients")
+    with server(engine) as running:
+        for name in names:
+            script = ROOT / "examples" / f"{name}.py"
+            done = subprocess.run([sys.executable, "-B", str(script), "--port", str(running.port)],
+                                  capture_output=True, encoding="utf-8", timeout=60,
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+            require(done.returncode == 0, f"{name}: {done.stderr.strip()}")
+        require(running.info("KEYSPACE") == {}, "a demonstration left keys behind")
+    return "passed: " + ", ".join(names)
+
+
 CHECKS = {check.__name__: check for check in (increments, conditional, large, malformed, churn, expiration,
-                                              eviction, recovery, corruption, shutdown, signals, mixed)}
+                                              eviction, recovery, corruption, shutdown, signals, demos, mixed)}
 
 
 def main():

@@ -1,12 +1,12 @@
 """Exercise FerrumDB's RESP2 database commands using temporary demo keys."""
 
+import argparse
 import socket
 import sys
 from uuid import uuid4
 
 from resp2_client import request
 
-ADDRESS = ("127.0.0.1", 6380)
 TIMEOUT = 5
 MAX_LINE = 64 * 1024
 MAX_BULK = 16 * 1024 * 1024
@@ -85,7 +85,7 @@ def show_info(client, reader, label, *sections):
     body = read_reply(reader)
     if not isinstance(body, bytes):
         raise ValueError(f"{label} expected an INFO bulk string")
-    supported = (b"Server", b"Memory", b"Stats", b"Keyspace", b"Persistence")
+    supported = (b"Server", b"Clients", b"Memory", b"Stats", b"Keyspace", b"Persistence")
     names = {name.upper() for name in sections}
     all_sections = not names or bool(names & {b"ALL", b"DEFAULT", b"EVERYTHING"})
     expected = [name for name in supported if all_sections or name.upper() in names]
@@ -96,7 +96,8 @@ def show_info(client, reader, label, *sections):
     print(body.decode("ascii").replace("\r\n", "\n"), end="")
 
 
-def main():
+def main(port):
+    address = ("127.0.0.1", port)
     prefix = b"ferrumdb:demo:" + uuid4().hex.encode("ascii") + b":"
     name, blob, empty = (prefix + k for k in (b"name", b"blob", b"empty"))
     missing = prefix + b"missing"
@@ -108,7 +109,7 @@ def main():
     baseline = None
     binary = b"\x00\xff\r\n\x80"
     try:
-        with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
+        with socket.create_connection(address, TIMEOUT) as client, client.makefile("rb") as reader:
             show_info(client, reader, "A INFO before insertion")
             client.sendall(request(b"PING"))
             check(reader, "A PING", "+PONG")
@@ -143,7 +144,7 @@ def main():
             show_info(client, reader, "A INFO MEMORY after insertion", b"MEMORY")
             show_info(client, reader, "A INFO KEYSPACE after insertion", b"KEYSPACE")
 
-        with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
+        with socket.create_connection(address, TIMEOUT) as client, client.makefile("rb") as reader:
             client.sendall(request(b"GET", name))
             check(reader, "B GET after reconnect", b"Sarthak")
             pipeline = [
@@ -211,7 +212,7 @@ def main():
     finally:
         # Start cleanup only after confirming the unique keys were absent.
         if baseline is not None:
-            with socket.create_connection(ADDRESS, TIMEOUT) as client, client.makefile("rb") as reader:
+            with socket.create_connection(address, TIMEOUT) as client, client.makefile("rb") as reader:
                 client.sendall(request(b"DEL", *keys))
                 if read_reply(reader) not in range(len(keys) + 1):
                     raise ValueError("unexpected cleanup reply")
@@ -223,7 +224,10 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=6380)
+    port = parser.parse_args().port
     try:
-        main()
+        main(port)
     except (OSError, EOFError, ValueError) as error:
         sys.exit(f"FerrumDB database check failed. {error}")
